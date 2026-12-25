@@ -127,38 +127,45 @@
   <!-- 导出提示 Toast -->
   <div id="toast" class="toast hidden"></div>
 
-  <!-- 智能多源 Three.js 加载器（兼容 file:// 双击打开与国内网络加速） -->
+  <!-- 全本地优先加载器（国内零外网 CDN 依赖，微信/手机秒开！） -->
   <script>
     (function () {
       var statusEl = document.getElementById('loading-status');
       var barEl = document.getElementById('loading-bar');
-
-      var CDN_BASES = [
-        'https://fastly.jsdelivr.net/npm/three@0.145.0',
-        'https://cdn.jsdelivr.net/npm/three@0.145.0',
-        'https://registry.npmmirror.com/three/0.145.0/files',
-        'https://unpkg.com/three@0.145.0'
-      ];
 
       function setProgress(pct, text) {
         if (barEl) barEl.style.width = pct + '%';
         if (statusEl && text) statusEl.textContent = text;
       }
 
-      function loadScriptWithFallback(subpath, idx, onSuccess, onFail) {
-        if (idx >= CDN_BASES.length) {
+      var FALLBACK_CDNS = [
+        'https://registry.npmmirror.com/three/0.145.0/files',
+        'https://fastly.jsdelivr.net/npm/three@0.145.0',
+        'https://cdn.jsdelivr.net/npm/three@0.145.0'
+      ];
+
+      function loadScriptChain(urls, idx, onSuccess, onFail) {
+        if (idx >= urls.length) {
           onFail();
           return;
         }
         var script = document.createElement('script');
-        script.src = CDN_BASES[idx] + subpath;
+        script.src = urls[idx];
         script.async = false;
-        script.onload = function () { onSuccess(CDN_BASES[idx]); };
+        script.onload = function () { onSuccess(urls[idx]); };
         script.onerror = function () {
           script.remove();
-          loadScriptWithFallback(subpath, idx + 1, onSuccess, onFail);
+          loadScriptChain(urls, idx + 1, onSuccess, onFail);
         };
         document.head.appendChild(script);
+      }
+
+      function loadVendor(localName, cdnSubpath, onOk, onErr) {
+        var list = ['./vendor/three/' + localName];
+        for (var i = 0; i < FALLBACK_CDNS.length; i++) {
+          list.push(FALLBACK_CDNS[i] + cdnSubpath);
+        }
+        loadScriptChain(list, 0, onOk, onErr || onOk);
       }
 
       function loadLocalScript(src, cb) {
@@ -172,33 +179,30 @@
         document.body.appendChild(s);
       }
 
-      setProgress(12, '正在加载 Three.js 核心库...');
-      loadScriptWithFallback('/build/three.min.js', 0, function (activeCdn) {
-        window.__FUYUN_THREE_CDN__ = activeCdn;
-        setProgress(28, '正在加载 3D 轨道控制器...');
-        loadScriptWithFallback('/examples/js/controls/OrbitControls.js', 0, function () {
-          setProgress(42, '正在加载 Blender 高清 GLB / Draco 解码器...');
-          loadScriptWithFallback('/examples/js/loaders/DRACOLoader.js', 0, function () {
-            loadScriptWithFallback('/examples/js/loaders/GLTFLoader.js', 0, function () {
-              loadScriptWithFallback('/examples/js/exporters/GLTFExporter.js', 0, function () {
-                loadScriptWithFallback('/examples/js/objects/Water.js', 0, function () {
-                  loadScriptWithFallback('/examples/js/exporters/OBJExporter.js', 0, bootCampusApp, bootCampusApp);
-                }, function () {
-                  loadScriptWithFallback('/examples/js/exporters/OBJExporter.js', 0, bootCampusApp, bootCampusApp);
-                });
+      window.__FUYUN_DRACO_PATH__ = './vendor/three/draco/';
+
+      setProgress(12, '正在加载 3D 渲染引擎...');
+      loadVendor('three.min.js', '/build/three.min.js', function () {
+        setProgress(28, '正在加载轨道控制器...');
+        loadVendor('OrbitControls.js', '/examples/js/controls/OrbitControls.js', function () {
+          setProgress(42, '正在加载高清 3D 模型与实时水体模块...');
+          loadVendor('DRACOLoader.js', '/examples/js/loaders/DRACOLoader.js', function () {
+            loadVendor('GLTFLoader.js', '/examples/js/loaders/GLTFLoader.js', function () {
+              loadVendor('Water.js', '/examples/js/objects/Water.js', function () {
+                loadVendor('GLTFExporter.js', '/examples/js/exporters/GLTFExporter.js', function () {
+                  loadVendor('OBJExporter.js', '/examples/js/exporters/OBJExporter.js', bootCampusApp, bootCampusApp);
+                }, bootCampusApp);
               }, bootCampusApp);
             }, bootCampusApp);
-          }, function () {
-            loadScriptWithFallback('/examples/js/loaders/GLTFLoader.js', 0, bootCampusApp, bootCampusApp);
-          });
+          }, bootCampusApp);
         }, bootCampusApp);
       }, function () {
-        setProgress(100, '⚠️ 无法连接到 Three.js CDN，请检查网络连接后刷新页面。');
+        setProgress(100, '⚠️ 3D 引擎加载失败，请刷新页面重试。');
       });
 
       function bootCampusApp() {
-        setProgress(58, '正在初始化最终版 Blender 3D 校园引擎...');
-        loadLocalScript('js/app.js?v=10', function () {
+        setProgress(58, '正在初始化河北滏运中学 3D 数字校园...');
+        loadLocalScript('js/app.js?v=11', function () {
           if (window.initFuyunCampusApp) {
             window.initFuyunCampusApp();
           }

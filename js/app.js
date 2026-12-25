@@ -401,8 +401,7 @@
       var gltfLoader = new THREE.GLTFLoader();
       if (typeof THREE.DRACOLoader === 'function') {
         var dracoLoader = new THREE.DRACOLoader();
-        var cdnBase = window.__FUYUN_THREE_CDN__ || 'https://fastly.jsdelivr.net/npm/three@0.145.0';
-        dracoLoader.setDecoderPath(cdnBase + '/examples/js/libs/draco/gltf/');
+        dracoLoader.setDecoderPath(window.__FUYUN_DRACO_PATH__ || './vendor/three/draco/');
         gltfLoader.setDRACOLoader(dracoLoader);
       }
       gltfLoader.load(

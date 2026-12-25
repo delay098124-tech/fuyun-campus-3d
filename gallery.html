@@ -1,0 +1,213 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>河北滏运中学 3D 数字校园 — Blender Cycles 光追实景 & 交互漫游</title>
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      background: #0c1320;
+      color: #f2f5fa;
+      min-height: 100vh;
+    }
+    header {
+      position: sticky; top: 0; z-index: 20;
+      display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 14px;
+      padding: 16px 28px;
+      background: rgba(12, 19, 32, 0.86);
+      backdrop-filter: blur(14px);
+      border-bottom: 1px solid rgba(255,255,255,0.1);
+    }
+    .title h1 { font-size: 20px; font-weight: 700; letter-spacing: 0.5px; }
+    .title p { font-size: 12.5px; color: rgba(226,232,240,0.68); margin-top: 3px; }
+    .actions { display: flex; gap: 10px; flex-wrap: wrap; }
+    .btn {
+      display: inline-flex; align-items: center; gap: 6px;
+      padding: 10px 18px; border-radius: 10px;
+      font-size: 13.5px; font-weight: 700; text-decoration: none;
+      transition: transform 0.16s ease, filter 0.16s ease;
+    }
+    .btn:hover { transform: translateY(-1px); filter: brightness(1.1); }
+    .btn-primary {
+      background: linear-gradient(135deg, #c75341, #9b3324);
+      color: #fff; border: 1px solid rgba(235, 190, 102, 0.55);
+    }
+    .btn-secondary {
+      background: rgba(255,255,255,0.08); color: #f2f5fa;
+      border: 1px solid rgba(255,255,255,0.16);
+    }
+    main { max-width: 1480px; margin: 0 auto; padding: 28px 24px 56px; }
+    .section-head {
+      display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 8px;
+      margin-bottom: 18px;
+    }
+    .section-head h2 { font-size: 18px; color: #f4cb6b; }
+    .section-head span { font-size: 13px; color: rgba(226,232,240,0.68); }
+    .grid {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(420px, 1fr));
+      gap: 20px;
+    }
+    .card {
+      background: rgba(255,255,255,0.04);
+      border: 1px solid rgba(255,255,255,0.1);
+      border-radius: 16px;
+      overflow: hidden;
+      cursor: pointer;
+      transition: transform 0.2s ease, border-color 0.2s ease, box-shadow 0.2s ease;
+    }
+    .card:hover {
+      transform: translateY(-4px);
+      border-color: rgba(244, 203, 107, 0.55);
+      box-shadow: 0 16px 38px rgba(0,0,0,0.45);
+    }
+    .card img {
+      width: 100%; aspect-ratio: 16/9; object-fit: cover; display: block;
+      background: #141e30;
+    }
+    .card-body { padding: 14px 16px; }
+    .card-title { font-size: 15px; font-weight: 700; margin-bottom: 5px; }
+    .card-desc { font-size: 12.5px; line-height: 1.55; color: rgba(226,232,240,0.72); }
+    /* 全屏看图灯箱 */
+    .lightbox {
+      position: fixed; inset: 0; z-index: 100;
+      background: rgba(6, 10, 18, 0.94);
+      display: none; align-items: center; justify-content: center; flex-direction: column;
+      padding: 24px;
+    }
+    .lightbox.open { display: flex; }
+    .lightbox img {
+      max-width: 94vw; max-height: 82vh; border-radius: 12px;
+      box-shadow: 0 20px 60px rgba(0,0,0,0.65);
+    }
+    .lightbox-caption {
+      margin-top: 14px; font-size: 15px; font-weight: 600; color: #f4cb6b;
+    }
+    .lightbox-close {
+      position: fixed; top: 20px; right: 26px;
+      background: rgba(255,255,255,0.12); color: #fff;
+      border: 1px solid rgba(255,255,255,0.2); border-radius: 10px;
+      padding: 8px 14px; font-size: 14px; cursor: pointer;
+    }
+    @media (max-width: 600px) {
+      .grid { grid-template-columns: 1fr; }
+    }
+  </style>
+</head>
+<body>
+  <header>
+    <div class="title">
+      <h1>河北滏运中学（冀州滏运中学）· 3D 数字校园建模</h1>
+      <p>Blender 5.3 Cycles OptiX (RTX 3070) 光追实景渲染 + 实时 3D 交互漫游</p>
+    </div>
+    <div class="actions">
+      <a class="btn btn-primary" href="./index.html">🌐 进入 3D 实时校园漫游（实时倒影真水 · 登看台走动）</a>
+      <a class="btn btn-secondary" href="./models/fuyun_campus_blender.glb" download="河北滏运中学_3D校园模型.glb">📦 下载 3D 模型 (.glb)</a>
+    </div>
+  </header>
+
+  <main>
+    <div class="section-head">
+      <h2>📸 Blender Cycles 光追实景渲染画廊（点击任意图片全屏放大）</h2>
+      <span>1600 × 900 · 物理大气散射天空 · AgX 色彩管理 · 3D 立体校名牌匾</span>
+    </div>
+
+    <div class="grid" id="gallery"></div>
+  </main>
+
+  <div class="lightbox" id="lightbox">
+    <button class="lightbox-close" id="lb-close">✕ 关闭 (ESC)</button>
+    <img id="lb-img" src="" alt="" />
+    <div class="lightbox-caption" id="lb-cap"></div>
+  </div>
+
+  <script>
+    const items = [
+      {
+        src: './renders/01_aerial_overview.jpg?v=12',
+        title: '01 · 校园 500 亩 1:1 航拍全景（V10 拱桥归位 + 满树绿荫版）',
+        desc: '严格对照 91 张校内实拍参考图与最新高清近景照：正南校门内中心半月池汉白玉拱桥归位、南沿街零遮挡百米蔷薇花墙、郁郁葱葱真分枝校园乔木、双 8 道闭合椭圆操场、思俭/思源双餐厅与 9 窗钟楼人工湖。'
+      },
+      {
+        src: './renders/02_flower_wall.jpg?v=12',
+        title: '02 · 校园花道（V10 零遮挡双面盛开蔷薇花瀑！）',
+        desc: '按你圈出的真实位置布设在主校门西侧观湖街沿街围墙，红瓦矮墙彻底后缩不遮花：重瓣蔷薇花瀑内外双面盛开垂落、散落花瓣、3D 嫩草丛、圆球冬青与白路灯。'
+      },
+      {
+        src: './renders/03_clocktower_lake.jpg?v=11',
+        title: '03 · 钟楼、博观楼与 190 米涟漪人工湖（新增棕木亲水护栏）',
+        desc: '12 刻度塔钟、9 层深凹玻璃窗钟楼、6×8 红砖镂空山墙博观楼、临湖棕木色木质护栏、灰顶白色湖畔小亭、微澜湖水倒影与刷白红环垂柳。'
+      },
+      {
+        src: './renders/04_landmark_fountain.jpg?v=8',
+        title: '04 · 校园标志性建筑（三重门喷泉雕塑 & 孔子像）',
+        desc: '拉丝深灰金属三重门框架、黑花岗岩镜面喷泉池、3D 金字“博学 勤奋 求真”、中轴法桐方形木座椅树池、汉白玉孔子像“万世师表”与 39 米钟楼。'
+      },
+      {
+        src: './renders/05_bridge_zhixin.jpg?v=12',
+        title: '05 · 中心半月池汉白玉单孔拱桥（V10 已归位至主校门内中轴线！）',
+        desc: '按你标出的准确位置移至正南主校门北侧半月倒影池正中：连续光滑抛物线汉白玉石拱桥与莲花望柱围栏倒映碧水，背景为满树绿荫与红砖教学楼群，网页漫步小人可直接走上拱桥！'
+      },
+      {
+        src: './renders/06_boguan_building.jpg?v=8',
+        title: '06 · 西侧教学楼群正立面（知新楼/知行楼入口庭院）',
+        desc: 'L 形红砖内院围合，真 Fresnel 清透天空反射玻璃幕墙、6 根斜拉钢索悬挑玻璃大雨棚与红色迎宾大门。'
+      },
+      {
+        src: './renders/07_cafeteria.jpg?v=8',
+        title: '07 · 思俭餐厅（V7 清透玻璃幕墙 + 精细校园小车）',
+        desc: '转角幕墙真 Fresnel 镀膜清透玻璃、9 根加深灰缝红砖扶壁柱、3D 金字“思俭餐厅”、刷白幼树与多构件精细白色电动小车。'
+      },
+      {
+        src: './renders/08_sunshine_gym.jpg?v=11',
+        title: '08 · 阳光体育馆（V9 蓝绿渐变 18 级大台阶 + 银色立体字！）',
+        desc: '1:1 还原最新高清近景实拍：蓝绿渐变涂装 18 级大台阶、7 道竖槽混凝土侧墙、银色立体“阳光体育馆”校牌、银白拱壳屋顶、红海报展牌与 3D 透水植草砖。'
+      },
+      {
+        src: './renders/09_east_stadium.jpg?v=11',
+        title: '09 · 东操场三色看台、双侧墨绿钢梯与 8 道标准跑道',
+        desc: '1:1 还原运动会开幕式与夜拍实景：双色割草足球场+跳远沙坑+内沿白路缘石、8 道闭合椭圆跑道、红横幅+双侧墨绿上台钢梯+高架微翘钢桁架顶棚、24 面彩旗阵与 22 米高杆灯。'
+      },
+      {
+        src: './renders/10_west_stadium_twilight.jpg?v=11',
+        title: '10 · 西操场蓝调时刻夜景（1:1 对标实拍夜图！）',
+        desc: '4 座 22 米操场高杆照明灯点亮双色草坪、白色球门与 8 道红跑道，背景暖光透射出思俭餐厅、报告厅、知行楼高耸玻璃楼梯塔与米白砂岩教学翼。'
+      },
+      {
+        src: './renders/11_siyuan_cafeteria.jpg?v=11',
+        title: '11 · 思源餐厅（V9 新增实拍近景：巨型白石门框 + 天蓝玻璃中庭！）',
+        desc: '1:1 神还原最新 4K 实拍图：左侧整面干挂白石材竖排 3D 金字“思源餐厅”、通长高空白色门梁、天蓝色中庭采光玻璃天棚、二层外挑白框全景玻璃盒、右侧室外大斜梯与门前绿篱长凳。'
+      }
+    ];
+
+    const gallery = document.getElementById('gallery');
+    const lb = document.getElementById('lightbox');
+    const lbImg = document.getElementById('lb-img');
+    const lbCap = document.getElementById('lb-cap');
+
+    items.forEach(item => {
+      const card = document.createElement('div');
+      card.className = 'card';
+      card.innerHTML = `
+        <img src="${item.src}" alt="${item.title}" loading="lazy" />
+        <div class="card-body">
+          <div class="card-title">${item.title}</div>
+          <div class="card-desc">${item.desc}</div>
+        </div>`;
+      card.addEventListener('click', () => {
+        lbImg.src = item.src;
+        lbCap.textContent = item.title + ' — ' + item.desc;
+        lb.classList.add('open');
+      });
+      gallery.appendChild(card);
+    });
+
+    function closeLb() { lb.classList.remove('open'); }
+    document.getElementById('lb-close').addEventListener('click', closeLb);
+    lb.addEventListener('click', (e) => { if (e.target === lb) closeLb(); });
+    window.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeLb(); });
+  </script>
+</body>
+</html>

@@ -1,0 +1,1962 @@
+/**
+ * 河北滏运中学（冀州滏运中学）高写实 3D 数字校园 v2
+ * - PMREM 天空反射环境光贴图（让全校玻璃幕墙、拉丝钢构与水面真实映出蓝天白云）
+ * - 高精 4K 软阴影 + 物理光照时段（清晨 / 晴日 / 黄昏 / 夜景）
+ * - 严格对应 7 张实拍图角度的机位预设 + 自由飞行漫游 + 一键导出 GLB / OBJ
+ */
+(function (global) {
+  'use strict';
+
+  function initFuyunCampusApp() {
+    var container = document.getElementById('canvas-container');
+    var labelsLayer = document.getElementById('labels-layer');
+    var loadingScreen = document.getElementById('loading-screen');
+    var loadingBar = document.getElementById('loading-bar');
+    var loadingStatus = document.getElementById('loading-status');
+
+    // 1. 场景、相机与高动态范围渲染器
+    var scene = new THREE.Scene();
+    scene.fog = new THREE.FogExp2(0xcfe4f8, 0.00095);
+
+    var camera = new THREE.PerspectiveCamera(44, window.innerWidth / window.innerHeight, 0.8, 1800);
+    // 默认机位：正南高空航拍全景（1:1 匹配全校 500 亩真实总图航拍视角）
+    camera.position.set(-12, 148, 345);
+
+    var renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.outputEncoding = THREE.sRGBEncoding;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 1.06;
+    renderer.physicallyCorrectLights = false;
+    container.appendChild(renderer.domElement);
+
+    // 2. PMREM 天空环境反射生成器（实时物理环境反射，彻底告别塑料感）
+    var pmremGenerator = new THREE.PMREMGenerator(renderer);
+    pmremGenerator.compileEquirectangularShader();
+    var envCache = {};
+
+    function createSkyEnvTexture(topHex, horizonHex, groundHex) {
+      var c = document.createElement('canvas');
+      c.width = 512;
+      c.height = 256;
+      var ctx = c.getContext('2d');
+      var g = ctx.createLinearGradient(0, 0, 0, 256);
+      g.addColorStop(0.0, topHex || '#2772cc');
+      g.addColorStop(0.42, horizonHex || '#c7e3ff');
+      g.addColorStop(0.51, '#e8e2d5');
+      g.addColorStop(0.62, groundHex || '#68765b');
+      g.addColorStop(1.0, '#3a4236');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 512, 256);
+
+      ctx.fillStyle = 'rgba(255,255,255,0.45)';
+      ctx.beginPath(); ctx.ellipse(160, 72, 95, 16, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.beginPath(); ctx.ellipse(380, 86, 110, 18, 0, 0, Math.PI * 2); ctx.fill();
+      var sunGrad = ctx.createRadialGradient(340, 52, 2, 340, 52, 42);
+      sunGrad.addColorStop(0, 'rgba(255,252,235,1)');
+      sunGrad.addColorStop(0.35, 'rgba(255,245,215,0.55)');
+      sunGrad.addColorStop(1, 'rgba(255,245,215,0)');
+      ctx.fillStyle = sunGrad;
+      ctx.fillRect(290, 5, 100, 100);
+
+      var tex = new THREE.CanvasTexture(c);
+      tex.mapping = THREE.EquirectangularReflectionMapping;
+      tex.encoding = THREE.sRGBEncoding;
+      return tex;
+    }
+
+    function setSkyEnvironment(key, topHexStr, horizonHexStr, groundHexStr) {
+      if (!envCache[key]) {
+        var equirect = createSkyEnvTexture(topHexStr, horizonHexStr, groundHexStr);
+        envCache[key] = pmremGenerator.fromEquirectangular(equirect).texture;
+        equirect.dispose();
+      }
+      scene.environment = envCache[key];
+    }
+
+    // 3. 大气物理散射天空穹顶（含太阳光盘、地平线暖辉与柔和天顶渐变）+ 缓慢飘动的高空白云层
+    var skyUniforms = {
+      topColor: { value: new THREE.Color(0x1866cf) },
+      bottomColor: { value: new THREE.Color(0xd8ecff) },
+      sunDir: { value: new THREE.Vector3(135, 165, 125).normalize() },
+      sunGlowColor: { value: new THREE.Color(0xfff4d8) },
+      sunGlowStrength: { value: 0.55 },
+      offset: { value: 26 },
+      exponent: { value: 0.56 }
+    };
+    var skyMat = new THREE.ShaderMaterial({
+      uniforms: skyUniforms,
+      vertexShader: [
+        'varying vec3 vWorldPosition;',
+        'void main() {',
+        '  vec4 worldPosition = modelMatrix * vec4(position, 1.0);',
+        '  vWorldPosition = worldPosition.xyz;',
+        '  gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);',
+        '}'
+      ].join('\n'),
+      fragmentShader: [
+        'uniform vec3 topColor;',
+        'uniform vec3 bottomColor;',
+        'uniform vec3 sunDir;',
+        'uniform vec3 sunGlowColor;',
+        'uniform float sunGlowStrength;',
+        'uniform float offset;',
+        'uniform float exponent;',
+        'varying vec3 vWorldPosition;',
+        'void main() {',
+        '  vec3 dir = normalize(vWorldPosition);',
+        '  float h = normalize(vWorldPosition + vec3(0.0, offset, 0.0)).y;',
+        '  vec3 col = mix(bottomColor, topColor, max(pow(max(h, 0.0), exponent), 0.0));',
+        '  float sunDot = max(dot(dir, normalize(sunDir)), 0.0);',
+        '  float halo = pow(sunDot, 10.0) * 0.36 + pow(sunDot, 160.0) * 0.95;',
+        '  col += sunGlowColor * halo * sunGlowStrength;',
+        '  gl_FragColor = vec4(col, 1.0);',
+        '}'
+      ].join('\n'),
+      side: THREE.BackSide,
+      depthWrite: false
+    });
+    scene.add(new THREE.Mesh(new THREE.SphereGeometry(880, 36, 24), skyMat));
+
+    function createDriftingClouds() {
+      var c = document.createElement('canvas');
+      c.width = 256;
+      c.height = 128;
+      var ctx = c.getContext('2d');
+      var puffs = [
+        [75, 74, 46], [118, 60, 56], [164, 68, 48],
+        [135, 78, 44], [96, 80, 38], [186, 78, 34]
+      ];
+      for (var i = 0; i < puffs.length; i++) {
+        var px = puffs[i][0], py = puffs[i][1], pr = puffs[i][2];
+        var g = ctx.createRadialGradient(px, py, pr * 0.12, px, py, pr);
+        g.addColorStop(0.0, 'rgba(255,255,255,0.68)');
+        g.addColorStop(0.55, 'rgba(248,252,255,0.34)');
+        g.addColorStop(1.0, 'rgba(240,248,255,0.0)');
+        ctx.fillStyle = g;
+        ctx.fillRect(px - pr, py - pr, pr * 2, pr * 2);
+      }
+      var tex = new THREE.CanvasTexture(c);
+      tex.encoding = THREE.sRGBEncoding;
+
+      var group = new THREE.Group();
+      group.name = 'Drifting_Clouds';
+      var cloudMat = new THREE.MeshBasicMaterial({
+        map: tex,
+        transparent: true,
+        opacity: 0.72,
+        depthWrite: false,
+        side: THREE.DoubleSide
+      });
+
+      var clouds = [];
+      var seed = 4219;
+      function rand() {
+        seed = (seed * 16807) % 2147483647;
+        return (seed - 1) / 2147483646;
+      }
+      for (var k = 0; k < 26; k++) {
+        var w = 90 + rand() * 140;
+        var h = w * (0.42 + rand() * 0.16);
+        var mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h), cloudMat);
+        mesh.rotation.x = Math.PI / 2;
+        mesh.rotation.z = (rand() - 0.5) * 0.6;
+        var cx = (rand() - 0.5) * 1150;
+        var cy = 148 + rand() * 68;
+        var cz = (rand() - 0.5) * 1050;
+        mesh.position.set(cx, cy, cz);
+        group.add(mesh);
+        clouds.push({ mesh: mesh, speed: 1.4 + rand() * 2.2 });
+      }
+      scene.add(group);
+      return {
+        mat: cloudMat,
+        update: function (dt) {
+          for (var j = 0; j < clouds.length; j++) {
+            clouds[j].mesh.position.x += clouds[j].speed * dt;
+            if (clouds[j].mesh.position.x > 620) clouds[j].mesh.position.x = -620;
+          }
+        }
+      };
+    }
+    var cloudLayer = createDriftingClouds();
+
+    // 4. 三点自然建筑光影系统（4K 高精太阳阴影 + 天地漫反射半球光 + 柔和冷补光）
+    var hemiLight = new THREE.HemisphereLight(0xdff0ff, 0x737d62, 0.68);
+    hemiLight.position.set(0, 220, 0);
+    scene.add(hemiLight);
+
+    var sunLight = new THREE.DirectionalLight(0xfff7ea, 1.48);
+    sunLight.position.set(135, 165, 125);
+    sunLight.castShadow = true;
+    var maxTex = renderer.capabilities.maxTextureSize || 2048;
+    var shadowRes = Math.min(4096, maxTex);
+    sunLight.shadow.mapSize.width = shadowRes;
+    sunLight.shadow.mapSize.height = shadowRes;
+    sunLight.shadow.camera.near = 20;
+    sunLight.shadow.camera.far = 620;
+    var shadowExtent = 240;
+    sunLight.shadow.camera.left = -shadowExtent;
+    sunLight.shadow.camera.right = shadowExtent;
+    sunLight.shadow.camera.top = shadowExtent;
+    sunLight.shadow.camera.bottom = -shadowExtent;
+    sunLight.shadow.bias = -0.00035;
+    sunLight.shadow.normalBias = 0.045;
+    scene.add(sunLight);
+
+    var fillLight = new THREE.DirectionalLight(0x9bc4ee, 0.34);
+    fillLight.position.set(-150, 90, -120);
+    scene.add(fillLight);
+
+    // 5. 声明 Blender 5.3 模型元数据、世界空间建筑微肌理增强与真实 3D 物理碰撞缓存
+    var campus = null;
+    var blenderGlassMats = [];
+    var blenderLampMats = [];
+    var collidableEntries = []; // { mesh, box } 用于 60fps 真实阶梯/看台登高与防穿模墙体碰撞
+    var enhancedMatSet = {};
+
+    function applyWorldSpaceDetailShader(mat) {
+      if (!mat || !mat.name || enhancedMatSet[mat.uuid]) return;
+      var name = mat.name;
+      var snippet = null;
+
+      if (name === 'Mat_TurfGreen') {
+        // 足球场 6 米交替割草双色条纹 + 微细人造草丝噪点
+        snippet = [
+          'float stripe = step(0.0, sin(vFuyunWorldPos.z * 0.5236));',
+          'float grain = fract(sin(dot(floor(vFuyunWorldPos.xz * 7.5), vec2(12.9898, 78.233))) * 43758.5453);',
+          'diffuseColor.rgb *= mix(0.84, 1.14, stripe) * (0.93 + 0.14 * grain);'
+        ].join('\n');
+      } else if (name === 'Mat_TrackRed') {
+        // 塑胶跑道细密颗粒质感 + 跑道微渐变
+        snippet = [
+          'float g1 = fract(sin(dot(floor(vFuyunWorldPos.xz * 14.0), vec2(12.9898, 78.233))) * 43758.5453);',
+          'float g2 = sin(vFuyunWorldPos.x * 0.22) * sin(vFuyunWorldPos.z * 0.22);',
+          'diffuseColor.rgb *= (0.91 + 0.16 * g1) * (0.97 + 0.04 * g2);'
+        ].join('\n');
+      } else if (name === 'Mat_TerracottaBrick' || name === 'Mat_TerracottaBrickDark') {
+        // 学院风红砖水平砌缝、错缝竖缝与自然窑变色差
+        snippet = [
+          'float rowIdx = floor(vFuyunWorldPos.y * 4.2);',
+          'float rowF = fract(vFuyunWorldPos.y * 4.2);',
+          'float hCoord = (vFuyunWorldPos.x + vFuyunWorldPos.z) * 1.9 + mod(rowIdx, 2.0) * 0.5;',
+          'float colIdx = floor(hCoord);',
+          'float colF = fract(hCoord);',
+          'float mortar = smoothstep(0.0, 0.08, rowF) * smoothstep(0.0, 0.05, colF);',
+          'float tone = fract(sin(dot(vec2(colIdx, rowIdx), vec2(12.9898, 78.233))) * 43758.5453);',
+          'vec3 brickCol = diffuseColor.rgb * (0.86 + 0.26 * tone);',
+          'diffuseColor.rgb = mix(vec3(0.42, 0.37, 0.33) * 0.65, brickCol, mix(0.45, 1.0, mortar));'
+        ].join('\n');
+      } else if (name === 'Mat_PlazaGranite' || name === 'Mat_PlazaOchre' || name === 'Mat_SidewalkTile') {
+        // 广场石材拼缝与花岗岩斑点
+        snippet = [
+          'vec2 tileUv = fract(vFuyunWorldPos.xz * 0.85);',
+          'float seam = smoothstep(0.0, 0.035, tileUv.x) * smoothstep(0.0, 0.035, tileUv.y);',
+          'float tileId = fract(sin(dot(floor(vFuyunWorldPos.xz * 0.85), vec2(12.9898, 78.233))) * 43758.5453);',
+          'diffuseColor.rgb *= (0.90 + 0.16 * tileId) * mix(0.76, 1.0, seam);'
+        ].join('\n');
+      } else if (name === 'Mat_CampusGrass') {
+        // 校园自然草坪大尺度深浅光影肌理
+        snippet = [
+          'float w1 = sin(vFuyunWorldPos.x * 0.075) * cos(vFuyunWorldPos.z * 0.075);',
+          'float w2 = sin((vFuyunWorldPos.x + vFuyunWorldPos.z) * 0.19);',
+          'diffuseColor.rgb *= (0.92 + 0.11 * w1 + 0.05 * w2);'
+        ].join('\n');
+      } else if (name === 'Mat_Farmland') {
+        // 校外华北平原拼块农田与田埂层次
+        snippet = [
+          'vec2 fCell = floor(vFuyunWorldPos.xz * 0.015);',
+          'vec2 fUv = fract(vFuyunWorldPos.xz * 0.015);',
+          'float fTone = fract(sin(dot(fCell, vec2(12.9898, 78.233))) * 43758.5453);',
+          'float ridge = smoothstep(0.0, 0.03, fUv.x) * smoothstep(0.0, 0.03, fUv.y);',
+          'vec3 cA = vec3(0.20, 0.27, 0.12);',
+          'vec3 cB = vec3(0.36, 0.31, 0.19);',
+          'diffuseColor.rgb = mix(cA, cB, fTone) * mix(0.72, 1.0, ridge);'
+        ].join('\n');
+      } else if (name === 'Mat_Sandstone' || name === 'Mat_ConcreteLight') {
+        // 干挂砂岩/白混凝土板材拼缝
+        snippet = [
+          'float sy = fract(vFuyunWorldPos.y * 0.85);',
+          'float sx = fract((vFuyunWorldPos.x + vFuyunWorldPos.z) * 0.52);',
+          'float j = smoothstep(0.0, 0.025, sy) * smoothstep(0.0, 0.02, sx);',
+          'diffuseColor.rgb *= mix(0.86, 1.0, j);'
+        ].join('\n');
+      }
+
+      if (!snippet) return;
+      enhancedMatSet[mat.uuid] = true;
+      mat.onBeforeCompile = function (shader) {
+        shader.vertexShader = 'varying vec3 vFuyunWorldPos;\n' + shader.vertexShader.replace(
+          '#include <worldpos_vertex>',
+          '#include <worldpos_vertex>\nvFuyunWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+        );
+        shader.fragmentShader = 'varying vec3 vFuyunWorldPos;\n' + shader.fragmentShader.replace(
+          '#include <color_fragment>',
+          '#include <color_fragment>\n' + snippet
+        );
+      };
+      mat.customProgramCacheKey = function () { return 'fuyun_detail_' + name; };
+      mat.needsUpdate = true;
+    }
+
+    function buildBlenderMetaList() {
+      return [
+        {
+          id: 'gate', name: '正南主校门（冀州滏运中学）', category: '校园门户',
+          desc: 'Blender 5.3 精建：米黄干挂石材凯旋门楼、3D 立体红色“冀州滏运中学”楷体题字、双侧七柱弧形柱廊翼墙与门前球形防撞石墩。',
+          specs: [{ label: '建筑跨度', value: '约 70 米' }, { label: '门楼总高', value: '13.2 米' }, { label: '材质', value: '干挂石材 + 铁艺' }, { label: '模型来源', value: 'Blender 5.3' }],
+          labelPos: new THREE.Vector3(0, 16, 113), focusPos: new THREE.Vector3(0, 14, 158), focusTarget: new THREE.Vector3(0, 6.5, 111)
+        },
+        {
+          id: 'bridge', name: '中心半月池与汉白玉拱桥', category: '园林水景',
+          desc: '正南主校门北侧中轴线上的半月倒影景观池与雕花汉白玉单孔石拱桥，全周配莲花望柱与石雕栏板，小人漫步可直接登桥通行！',
+          specs: [{ label: '拱桥位置', value: '主校门内正中半月池' }, { label: '拱桥跨度', value: '16.4 米单孔石拱桥' }, { label: '周边绿化', value: '真分枝乔木与垂柳' }, { label: '模型来源', value: 'Blender 5.3 V10' }],
+          labelPos: new THREE.Vector3(0, 5.8, 77.5), focusPos: new THREE.Vector3(15.5, 2.6, 80.5), focusTarget: new THREE.Vector3(-14.0, 5.0, 73.0)
+        },
+        {
+          id: 'landmark', name: '校园标志性建筑 · 三重门喷泉雕塑', category: '校园核心地标',
+          desc: '暖赭石拼花中心广场之上，三座高低交织的拉丝钢构“门”形框架矗立于黑花岗岩镜面喷泉池，配 3D 金字“博学 勤奋 求真”与孔子像。',
+          specs: [{ label: '最高框架', value: '12.6 米' }, { label: '镜面水池', value: '19.6 米 × 19.6 米' }, { label: '中轴绿荫', value: '双排真分枝乔木' }, { label: '模型来源', value: 'Blender 5.3' }],
+          labelPos: new THREE.Vector3(0, 15.5, 10), focusPos: new THREE.Vector3(14.5, 4.5, 30), focusTarget: new THREE.Vector3(-2.2, 8.2, -18)
+        },
+        {
+          id: 'lake', name: '红砖钟楼、博观楼、报告厅与人工湖', category: '校园山水地标',
+          desc: '39 米红砖钟楼（7 层深凹竖窗）矗立亲水半岛，北侧 190 米生态人工湖环抱博观楼（6×8 红砖镂空山墙 + 玻璃采光中庭）、报告厅与致远楼，配湖心喷泉、刷白红环垂柳与紫藤长廊。',
+          specs: [{ label: '人工湖规模', value: '约 190 米 × 48 米' }, { label: '临湖建筑', value: '博观楼 · 报告厅 · 致远楼' }, { label: '湖畔景观', value: '红环垂柳 · 紫藤读书长廊' }, { label: '模型来源', value: 'Blender 5.3 V6' }],
+          labelPos: new THREE.Vector3(3.2, 43, -66), focusPos: new THREE.Vector3(36, 5.2, -142), focusTarget: new THREE.Vector3(-12, 14.5, -82)
+        },
+        {
+          id: 'boguan', name: '知新楼与知行楼（西侧教学楼群）', category: '核心教学区',
+          desc: '西侧双 C 交错合院红砖教学群（南侧知新楼、北侧知行楼），真 3D 凹窗与屋顶光伏板，配 L 形红砖庭院、蓝玻璃幕墙与六索斜拉玻璃雨棚。',
+          specs: [{ label: '核心楼名', value: '知新楼 · 知行楼' }, { label: '入口特色', value: '斜拉玻璃雨棚 + 蓝玻璃幕墙' }, { label: '屋顶节能', value: '光伏太阳能阵列' }, { label: '模型来源', value: 'Blender 5.3 V6' }],
+          labelPos: new THREE.Vector3(-76, 21.5, 66), focusPos: new THREE.Vector3(-76, 5.8, 96.5), focusTarget: new THREE.Vector3(-78.2, 8.2, 73.2)
+        },
+        {
+          id: 'zhixin', name: '博学楼与善思楼（东侧教学楼群）', category: '核心教学区',
+          desc: '东侧对称双 C 合院红砖教学楼群（南侧博学楼、北侧善思楼），紧邻汉白玉拱桥，配 2 层米白镂空花窗附楼与底层白石柱廊。',
+          specs: [{ label: '核心楼名', value: '博学楼 · 善思楼' }, { label: '立面亮点', value: '3D 镂空花窗 + 白柱廊' }, { label: '建筑层数', value: '4 层红砖' }, { label: '模型来源', value: 'Blender 5.3 V6' }],
+          labelPos: new THREE.Vector3(76, 21.5, 66), focusPos: new THREE.Vector3(58, 10, 100), focusTarget: new THREE.Vector3(64, 8.2, 72)
+        },
+        {
+          id: 'cafeteria', name: '思俭餐厅（西北区） & 思源餐厅（东北区）', category: '生活配套',
+          desc: '西操场正北为三层红砖“思俭餐厅”（9 根外凸红砖扶壁柱、3D 镂空方窗、刷白三角架幼树与白色送餐小车）；东操场正北为现代白框围合“思源餐厅”。',
+          specs: [{ label: '西区餐厅', value: '思俭餐厅（红砖扶壁柱）' }, { label: '东区餐厅', value: '思源餐厅（白框现代庭院）' }, { label: '实景细节', value: '刷白幼树 · 白色小车' }, { label: '模型来源', value: 'Blender 5.3 V6' }],
+          labelPos: new THREE.Vector3(-168, 18.5, -94), focusPos: new THREE.Vector3(-129, 4.5, -52), focusTarget: new THREE.Vector3(-166, 6.8, -92)
+        },
+        {
+          id: 'gym', name: '阳光体育馆 & 青年公寓（西南区）', category: '文体场馆',
+          desc: '位于西操场正西、面向观湖街：巨型深灰悬挑屋顶配银白浅拱采光屋面、8 根纤细白柱蓝玻璃幕墙、18 级大台阶、3D 金字与广场 3D 透水植草砖，西侧紧邻青年公寓。',
+          specs: [{ label: '真实位置', value: '西操场正西（西南区）' }, { label: '屋面特色', value: '银白拱壳 + 5 道采光带' }, { label: '相邻建筑', value: '青年公寓 · 室外篮球场' }, { label: '模型来源', value: 'Blender 5.3 V6' }],
+          labelPos: new THREE.Vector3(-258, 25.5, 62), focusPos: new THREE.Vector3(-258, 5.0, 116.5), focusTarget: new THREE.Vector3(-258, 8.8, 64)
+        },
+        {
+          id: 'flowers', name: '校园花道（南沿街百米蔷薇花墙）', category: '网红打卡景点',
+          desc: '严格按实景位置布设在正南主校门西侧沿观湖街围墙（X=-236..-52）：红瓦白矮墙、外弯弧顶铁艺花栅、重瓣盛开蔷薇花瀑、散落花瓣、3D 嫩草丛、圆球冬青与白路灯。',
+          specs: [{ label: '真实位置', value: '主校门西侧观湖街沿街围墙' }, { label: '花廊长度', value: '约 184 米' }, { label: '植物精度', value: '重瓣蔷薇花簇 + 散落花瓣' }, { label: '模型来源', value: 'Blender 5.3 V9' }],
+          labelPos: new THREE.Vector3(-140, 6.5, 114), focusPos: new THREE.Vector3(-82.0, 2.2, 118.2), focusTarget: new THREE.Vector3(-168.0, 3.2, 112.5)
+        },
+        {
+          id: 'stadium', name: '东西双 400m 标准操场 & 三色看台', category: '室外运动区',
+          desc: '全校对称布局西操场（紧邻阳光体育馆）与东操场（配红/黄/绿三色阶梯看台、巨型黑色 LED 大屏、悬挑钢棚与 3 根升旗杆），东北侧为白框思源餐厅。',
+          specs: [{ label: '操场配置', value: '西操场 + 东操场（双400m）' }, { label: '看台色彩', value: '红/黄/绿三色阶梯 + LED屏' }, { label: '东北配套', value: '白框现代思源餐厅' }, { label: '模型来源', value: 'Blender 5.3 V6' }],
+          labelPos: new THREE.Vector3(168, 14, 22), focusPos: new THREE.Vector3(192, 5.5, 22), focusTarget: new THREE.Vector3(125, 6.2, 22)
+        }
+      ];
+    }
+
+    function finishStartupWithCampus(campusObj) {
+      campus = campusObj;
+      labelsLayer.innerHTML = '';
+      labelElements.length = 0;
+      campus.buildingsMeta.forEach(function (meta) {
+        var el = document.createElement('div');
+        el.className = 'campus-label';
+        el.textContent = meta.name.split('（')[0].split('·')[0].trim();
+        el.addEventListener('click', function (ev) {
+          ev.stopPropagation();
+          selectBuilding(meta);
+          flyTo(meta.focusPos, meta.focusTarget, 1150);
+        });
+        labelsLayer.appendChild(el);
+        labelElements.push({ el: el, meta: meta });
+      });
+
+      applyTimePreset('noon');
+      if (loadingBar) loadingBar.style.width = '100%';
+      if (loadingStatus) loadingStatus.textContent = 'Blender 5.3 高写实 3D 校园加载完成！';
+      setTimeout(function () {
+        if (loadingScreen) loadingScreen.classList.add('fade-out');
+      }, 280);
+    }
+
+    function startLoadingCampusModel() {
+      if (typeof THREE.GLTFLoader !== 'function') {
+        if (loadingStatus) loadingStatus.textContent = '⚠️ GLTFLoader 加载失败，请刷新页面重试。';
+        return;
+      }
+      if (loadingStatus) loadingStatus.textContent = '正在加载最终版 Blender 5.3 高写实 3D 校园模型...';
+      var gltfLoader = new THREE.GLTFLoader();
+      if (typeof THREE.DRACOLoader === 'function') {
+        var dracoLoader = new THREE.DRACOLoader();
+        var cdnBase = window.__FUYUN_THREE_CDN__ || 'https://fastly.jsdelivr.net/npm/three@0.145.0';
+        dracoLoader.setDecoderPath(cdnBase + '/examples/js/libs/draco/gltf/');
+        gltfLoader.setDRACOLoader(dracoLoader);
+      }
+      gltfLoader.load(
+        'models/fuyun_campus_blender.glb?v=14',
+          function (gltf) {
+            var bRoot = gltf.scene;
+            bRoot.name = 'Hebei_Fuyun_Blender_Model';
+            var clickables = [];
+            bRoot.traverse(function (obj) {
+              if (obj.isMesh) {
+                obj.castShadow = true;
+                obj.receiveShadow = true;
+                var m = obj.material;
+                if (m && m.name) {
+                  if (m.name === 'Mat_WaterSpray') {
+                    // 隐藏静态凝固水珠，交由下方实时物理动态喷泉粒子系统驱动
+                    obj.visible = false;
+                    obj.castShadow = false;
+                    return;
+                  }
+                  if (m.name.indexOf('Card_') !== -1) {
+                    m.side = THREE.DoubleSide;
+                    m.alphaTest = 0.28;
+                    m.transparent = false;
+                    m.depthWrite = true;
+                    m.needsUpdate = true;
+                  } else {
+                    applyWorldSpaceDetailShader(m);
+                  }
+                  if (m.name.indexOf('Leaf') !== -1 || m.name.indexOf('Rose') !== -1 || m.name.indexOf('Flag') !== -1) {
+                    m.side = THREE.DoubleSide;
+                  }
+                  if (m.name.indexOf('Glass') !== -1) {
+                    m.envMapIntensity = 1.65;
+                    m.emissive = new THREE.Color(0xffd280);
+                    m.emissiveIntensity = 0.0;
+                    blenderGlassMats.push(m);
+                  }
+                  if (m.name.indexOf('Water') !== -1) {
+                    var oname = obj.name || '';
+                    if (
+                      typeof THREE.Water === 'function' &&
+                      (oname.indexOf('ClockTower_ArtificialLake_Water') !== -1 ||
+                       oname.indexOf('HalfMoonPond_Water') !== -1 ||
+                       oname.indexOf('CentralFountain_water_pool') !== -1)
+                    ) {
+                      // 隐藏静态扁平水面，交由下方真实实时镜面反射 + 动态波浪 THREE.Water 接管！
+                      obj.visible = false;
+                      obj.castShadow = false;
+                      return;
+                    }
+                    m.envMapIntensity = 2.0;
+                    m.roughness = 0.08;
+                    m.metalness = 0.25;
+                    obj.castShadow = false;
+                  }
+                  if (m.name === 'Mat_CampusGrass' || m.name === 'Mat_Asphalt' || m.name === 'Mat_PlazaGranite') {
+                    obj.castShadow = false;
+                  }
+                }
+                var nm = obj.name || '';
+                if (nm.indexOf('MainGate') === 0) obj.userData.buildingId = 'gate';
+                else if (nm.indexOf('BridgePond') === 0) obj.userData.buildingId = 'bridge';
+                else if (nm.indexOf('CentralFountain') === 0) obj.userData.buildingId = 'landmark';
+                else if (nm.indexOf('ClockTower') === 0) obj.userData.buildingId = 'lake';
+                else if (nm.indexOf('Boguan') === 0) obj.userData.buildingId = 'boguan';
+                else if (nm.indexOf('Zhixin') === 0) obj.userData.buildingId = 'zhixin';
+                else if (nm.indexOf('Cafeteria') === 0) obj.userData.buildingId = 'cafeteria';
+                else if (nm.indexOf('SunshineGym') === 0) obj.userData.buildingId = 'gym';
+                else if (nm.indexOf('FlowerWall') === 0) obj.userData.buildingId = 'flowers';
+                else if (nm.indexOf('DormsAndStadium') === 0) obj.userData.buildingId = 'stadium';
+                if (obj.userData.buildingId) clickables.push(obj);
+              }
+            });
+            scene.add(bRoot);
+            bRoot.updateMatrixWorld(true);
+            collidableEntries.length = 0;
+            bRoot.traverse(function (obj) {
+              if (!obj.isMesh || !obj.visible) return;
+              var nm = obj.name || '';
+              var mn = (obj.material && obj.material.name) ? obj.material.name : '';
+              if (
+                mn.indexOf('Card_') !== -1 ||
+                mn === 'Mat_WaterSpray' ||
+                mn === 'Mat_ReedGreen' ||
+                mn === 'Mat_RedFlag' ||
+                mn === 'Mat_FloodlightGlow' ||
+                mn === 'Mat_WaterArtificialLake' ||
+                mn === 'Mat_WaterPondGreen' ||
+                mn === 'Mat_WaterFountainPool' ||
+                nm.indexOf('Tree_') === 0 ||
+                nm.indexOf('StreetTree') === 0 ||
+                nm.indexOf('AvenueTree') === 0 ||
+                nm.indexOf('LakeTree') === 0 ||
+                nm.indexOf('FlowerWall_Segment') === 0 ||
+                nm.indexOf('FlowerWall_Boxwood') === 0 ||
+                nm.indexOf('Sign_') === 0 ||
+                nm.indexOf('HengshuiLake') === 0
+              ) {
+                return;
+              }
+              if (obj.geometry) {
+                if (!obj.geometry.boundingBox) obj.geometry.computeBoundingBox();
+                var wb = obj.geometry.boundingBox.clone().applyMatrix4(obj.matrixWorld);
+                collidableEntries.push({ mesh: obj, box: wb });
+              }
+            });
+            var realisticWaters = createRealisticWaterBodies();
+            var animatedFountains = createAnimatedFountains();
+            finishStartupWithCampus({
+              root: bRoot,
+              buildingsMeta: buildBlenderMetaList(),
+              clickableMeshes: clickables,
+              animatables: {
+                glassMat: { emissiveIntensity: 0 },
+                glassDarkMat: { emissiveIntensity: 0 },
+                lampBulbMat: { emissiveIntensity: 0.15 },
+                streetLightPoints: [],
+                waters: realisticWaters,
+                fountains: animatedFountains
+              },
+              update: function (elapsed, dt) {
+                if (realisticWaters) realisticWaters.update(elapsed, dt);
+                if (animatedFountains) animatedFountains.update(elapsed, dt);
+              }
+            });
+          },
+          function (xhr) {
+            if (xhr.total && loadingBar) {
+              var pct = Math.min(98, 60 + Math.round((xhr.loaded / xhr.total) * 38));
+              loadingBar.style.width = pct + '%';
+            }
+          },
+          function (err) {
+            console.error('Blender GLB load failed:', err);
+            if (loadingStatus) loadingStatus.textContent = '⚠️ 3D 模型加载失败，请通过在线网址或本地服务打开后刷新重试。';
+          }
+        );
+    }
+
+    // 5a. 电影级实时镜面反射 + 动态多层风纹波浪真水系统（Three.js THREE.Water 平面实时光追倒影 + 无缝程序化水波法线贴图！）
+    function createSeamlessWaterNormalMap() {
+      var size = 512;
+      var canvas = document.createElement('canvas');
+      canvas.width = size;
+      canvas.height = size;
+      var ctx = canvas.getContext('2d');
+      var img = ctx.createImageData(size, size);
+      var data = img.data;
+
+      // 多组严格 2π 整数周期波叠加（零接缝无缝平铺，兼顾大微风涌浪与细腻高频碎波）
+      var waves = [
+        { kx: 2,  ky: 3,  amp: 0.34, ph: 0.4 },
+        { kx: -3, ky: 2,  amp: 0.30, ph: 1.7 },
+        { kx: 5,  ky: 4,  amp: 0.22, ph: 2.8 },
+        { kx: -4, ky: 6,  amp: 0.19, ph: 0.9 },
+        { kx: 8,  ky: -5, amp: 0.14, ph: 4.1 },
+        { kx: 7,  ky: 9,  amp: 0.11, ph: 5.2 },
+        { kx: -11, ky: 8, amp: 0.08, ph: 1.2 },
+        { kx: 14, ky: 11, amp: 0.06, ph: 3.6 },
+        { kx: -16, ky: -13, amp: 0.045, ph: 2.1 },
+        { kx: 22, ky: -17, amp: 0.032, ph: 0.7 }
+      ];
+
+      var tau = Math.PI * 2;
+      for (var y = 0; y < size; y++) {
+        var v = y / size;
+        for (var x = 0; x < size; x++) {
+          var u = x / size;
+          var dhdu = 0;
+          var dhdv = 0;
+          for (var w = 0; w < waves.length; w++) {
+            var wv = waves[w];
+            var theta = tau * (wv.kx * u + wv.ky * v) + wv.ph;
+            var c = Math.cos(theta) * wv.amp;
+            dhdu += c * wv.kx;
+            dhdv += c * wv.ky;
+          }
+          // 归一化切线空间法线，适度增强波峰光泽层次
+          var nx = -dhdu * 0.22;
+          var ny = -dhdv * 0.22;
+          var nz = 1.0;
+          var len = Math.sqrt(nx * nx + ny * ny + nz * nz);
+          nx /= len;
+          ny /= len;
+          nz /= len;
+
+          var idx = (y * size + x) * 4;
+          data[idx]     = Math.max(0, Math.min(255, Math.round((nx * 0.5 + 0.5) * 255)));
+          data[idx + 1] = Math.max(0, Math.min(255, Math.round((ny * 0.5 + 0.5) * 255)));
+          data[idx + 2] = Math.max(0, Math.min(255, Math.round((nz * 0.5 + 0.5) * 255)));
+          data[idx + 3] = 255;
+        }
+      }
+      ctx.putImageData(img, 0, 0);
+      var tex = new THREE.CanvasTexture(canvas);
+      tex.wrapS = THREE.RepeatWrapping;
+      tex.wrapT = THREE.RepeatWrapping;
+      tex.anisotropy = Math.min(8, renderer.capabilities.getMaxAnisotropy ? renderer.capabilities.getMaxAnisotropy() : 4);
+      tex.needsUpdate = true;
+      return tex;
+    }
+
+    function createRealisticWaterBodies() {
+      if (typeof THREE.Water !== 'function') return null;
+      var waterNormals = createSeamlessWaterNormalMap();
+      var waterGroup = new THREE.Group();
+      waterGroup.name = 'Fuyun_Realistic_WaterBodies';
+      var list = [];
+
+      var initSunDir = sunLight.position.clone().normalize();
+
+      // 1. 钟楼北侧 190m 生态人工湖（精确匹配 architecture.py 有机湖岸曲线，实时倒映钟楼/博观楼/致远楼/垂柳/蓝天！）
+      var lakeShape = new THREE.Shape();
+      var nPts = 72;
+      for (var i = 0; i <= nPts; i++) {
+        var ang = (i / nPts) * Math.PI * 2;
+        var wobble = 1.0 + 0.06 * Math.sin(ang * 3.0 + 0.4) + 0.04 * Math.cos(ang * 5.0);
+        var lx = Math.cos(ang) * 94.0 * wobble;
+        var ly = Math.sin(ang) * 23.5 * wobble;
+        if (i === 0) lakeShape.moveTo(lx, ly);
+        else lakeShape.lineTo(lx, ly);
+      }
+      var lakeGeo = new THREE.ShapeGeometry(lakeShape);
+      var lakeWater = new THREE.Water(lakeGeo, {
+        textureWidth: 1024,
+        textureHeight: 1024,
+        waterNormals: waterNormals,
+        sunDirection: initSunDir,
+        sunColor: 0xfff7e6,
+        waterColor: 0x0b3634,
+        distortionScale: 2.35,
+        fog: scene.fog !== undefined
+      });
+      lakeWater.rotation.x = -Math.PI / 2;
+      lakeWater.position.set(0.0, 0.145, -125.0);
+      lakeWater.material.uniforms['size'].value = 2.6;
+      waterGroup.add(lakeWater);
+      list.push({ mesh: lakeWater, speed: 0.62, dayColor: 0x0b3634, sunsetColor: 0x16303a, nightColor: 0x05141f });
+
+      // 2. 正南校门内中心半月倒影池（精确匹配 38m×15m 半月石栏，实时清晰倒映汉白玉单孔拱桥、红砖教学楼与行走小人！）
+      var pondShape = new THREE.Shape();
+      var segs = 48;
+      pondShape.moveTo(19.2, 0);
+      for (var p = 0; p <= segs; p++) {
+        var pa = (p / segs) * Math.PI;
+        pondShape.lineTo(Math.cos(pa) * 19.2, Math.sin(pa) * 14.2);
+      }
+      pondShape.closePath();
+      var pondGeo = new THREE.ShapeGeometry(pondShape);
+      var pondWater = new THREE.Water(pondGeo, {
+        textureWidth: 1024,
+        textureHeight: 1024,
+        waterNormals: waterNormals,
+        sunDirection: initSunDir,
+        sunColor: 0xfff8ea,
+        waterColor: 0x0e3824,
+        distortionScale: 1.45,
+        fog: scene.fog !== undefined
+      });
+      pondWater.rotation.x = -Math.PI / 2;
+      pondWater.position.set(0.0, 0.258, 84.8);
+      pondWater.material.uniforms['size'].value = 3.8;
+      waterGroup.add(pondWater);
+      list.push({ mesh: pondWater, speed: 0.45, dayColor: 0x0e3824, sunsetColor: 0x19342c, nightColor: 0x061614 });
+
+      // 3. 中轴三重门黑花岗岩镜面喷泉池（17m × 17m，清澈镜面微澜倒映三重钢构门与喷泉水柱！）
+      var poolGeo = new THREE.PlaneGeometry(17.0, 17.0);
+      var poolWater = new THREE.Water(poolGeo, {
+        textureWidth: 512,
+        textureHeight: 512,
+        waterNormals: waterNormals,
+        sunDirection: initSunDir,
+        sunColor: 0xfff8ec,
+        waterColor: 0x071a28,
+        distortionScale: 1.15,
+        fog: scene.fog !== undefined
+      });
+      poolWater.rotation.x = -Math.PI / 2;
+      poolWater.position.set(0.0, 0.552, 10.0);
+      poolWater.material.uniforms['size'].value = 4.6;
+      waterGroup.add(poolWater);
+      list.push({ mesh: poolWater, speed: 0.78, dayColor: 0x071a28, sunsetColor: 0x142030, nightColor: 0x040d18 });
+
+      scene.add(waterGroup);
+
+      return {
+        group: waterGroup,
+        syncLighting: function (timeKey, sunPosVec, sunHex) {
+          var dir = sunPosVec.clone().normalize();
+          for (var k = 0; k < list.length; k++) {
+            var item = list[k];
+            var u = item.mesh.material.uniforms;
+            u['sunDirection'].value.copy(dir);
+            u['sunColor'].value.setHex(sunHex);
+            var wHex = item.dayColor;
+            if (timeKey === 'sunset') wHex = item.sunsetColor;
+            else if (timeKey === 'night') wHex = item.nightColor;
+            u['waterColor'].value.setHex(wHex);
+          }
+        },
+        update: function (elapsed, dt) {
+          var step = Math.min(dt || 0.016, 0.05);
+          for (var k = 0; k < list.length; k++) {
+            list[k].mesh.material.uniforms['time'].value += step * list[k].speed;
+          }
+        }
+      };
+    }
+
+    // 5b. 实时动态喷泉物理水柱 + 抛物线飞溅水珠 + 扩散水面涟漪系统（三重门喷泉池 + 钟楼人工湖湖心大喷泉！）
+    function createAnimatedFountains() {
+      var group = new THREE.Group();
+      group.name = 'Fuyun_Animated_Fountains';
+
+      // 生成柔和发光水珠粒子贴图
+      var c = document.createElement('canvas');
+      c.width = 64;
+      c.height = 64;
+      var ctx = c.getContext('2d');
+      var g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+      g.addColorStop(0.0, 'rgba(255,255,255,1.0)');
+      g.addColorStop(0.35, 'rgba(230,248,255,0.88)');
+      g.addColorStop(0.75, 'rgba(190,235,255,0.28)');
+      g.addColorStop(1.0, 'rgba(180,230,255,0.0)');
+      ctx.fillStyle = g;
+      ctx.fillRect(0, 0, 64, 64);
+      var dropTex = new THREE.CanvasTexture(c);
+
+      function buildFountainSystem(cfg) {
+        var count = cfg.particleCount;
+        var positions = new Float32Array(count * 3);
+        var velocities = new Float32Array(count * 3);
+        var ages = new Float32Array(count);
+        var lifetimes = new Float32Array(count);
+        var jetIndex = new Uint8Array(count);
+
+        function respawnParticle(i, randomProgress) {
+          var isCenter = (i < Math.floor(count * cfg.centerRatio));
+          var jIdx = isCenter ? 0 : (1 + (i % cfg.ringJets));
+          jetIndex[i] = jIdx;
+
+          var ox = cfg.cx;
+          var oz = cfg.cz;
+          var vx, vy, vz;
+
+          if (isCenter) {
+            var a0 = Math.random() * Math.PI * 2;
+            var spread = (Math.random() * 0.45 + 0.08) * cfg.centerSpread;
+            vx = Math.cos(a0) * spread;
+            vz = Math.sin(a0) * spread;
+            vy = cfg.centerSpeed * (0.86 + Math.random() * 0.28);
+          } else {
+            var ang = ((jIdx - 1) / cfg.ringJets) * Math.PI * 2;
+            ox += Math.cos(ang) * cfg.ringRadius;
+            oz += Math.sin(ang) * cfg.ringRadius;
+            var angJitter = ang + (Math.random() - 0.5) * 0.16;
+            var outSpd = cfg.ringOutSpeed * (0.82 + Math.random() * 0.34);
+            vx = Math.cos(angJitter) * outSpd;
+            vz = Math.sin(angJitter) * outSpd;
+            vy = cfg.ringUpSpeed * (0.84 + Math.random() * 0.30);
+          }
+
+          var life = (2.0 * vy) / cfg.gravity + 0.08;
+          lifetimes[i] = life;
+          var t = randomProgress ? (Math.random() * life) : 0.0;
+          ages[i] = t;
+
+          positions[i * 3]     = ox + vx * t;
+          positions[i * 3 + 1] = cfg.baseY + vy * t - 0.5 * cfg.gravity * t * t;
+          positions[i * 3 + 2] = oz + vz * t;
+          velocities[i * 3]     = vx;
+          velocities[i * 3 + 1] = vy - cfg.gravity * t;
+          velocities[i * 3 + 2] = vz;
+        }
+
+        for (var i = 0; i < count; i++) {
+          respawnParticle(i, true);
+        }
+
+        var geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', new THREE.BufferAttribute(positions, 3));
+        var mat = new THREE.PointsMaterial({
+          color: 0xf0fbff,
+          map: dropTex,
+          size: cfg.dropSize,
+          transparent: true,
+          opacity: 0.92,
+          depthWrite: false,
+          sizeAttenuation: true
+        });
+        var points = new THREE.Points(geo, mat);
+        points.frustumCulled = false;
+        group.add(points);
+
+        // 中心主喷泉半透明水雾柱（远看也清晰晶莹饱满）
+        var plumeGeo = new THREE.CylinderGeometry(cfg.plumeTopR, cfg.plumeBotR, cfg.plumeH, 14, 1, true);
+        plumeGeo.translate(0, cfg.plumeH * 0.5, 0);
+        var plumeMat = new THREE.MeshBasicMaterial({
+          color: 0xe6f8ff,
+          transparent: true,
+          opacity: 0.32,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        });
+        var plume = new THREE.Mesh(plumeGeo, plumeMat);
+        plume.position.set(cfg.cx, cfg.baseY, cfg.cz);
+        group.add(plume);
+
+        // 水面逐层向外扩散的动态水波涟漪环
+        var ripples = [];
+        for (var r = 0; r < cfg.rippleCount; r++) {
+          var rGeo = new THREE.RingGeometry(0.84, 1.0, 40);
+          rGeo.rotateX(-Math.PI / 2);
+          var rMat = new THREE.MeshBasicMaterial({
+            color: 0xdff5ff,
+            transparent: true,
+            opacity: 0.45,
+            side: THREE.DoubleSide,
+            depthWrite: false
+          });
+          var rMesh = new THREE.Mesh(rGeo, rMat);
+          rMesh.position.set(cfg.cx, cfg.baseY + 0.025, cfg.cz);
+          group.add(rMesh);
+          ripples.push({ mesh: rMesh, mat: rMat, phase: r / cfg.rippleCount });
+        }
+
+        return {
+          cfg: cfg,
+          geo: geo,
+          mat: mat,
+          plume: plume,
+          plumeMat: plumeMat,
+          ripples: ripples,
+          positions: positions,
+          velocities: velocities,
+          ages: ages,
+          lifetimes: lifetimes,
+          respawnParticle: respawnParticle
+        };
+      }
+
+      // 1. 中轴标志性建筑 · 三重门镜面喷泉池（Three.js: x=0, y=0.55, z=10.0）
+      var centralFountain = buildFountainSystem({
+        cx: 0.0,
+        cz: 10.0,
+        baseY: 0.55,
+        particleCount: 1500,
+        centerRatio: 0.34,
+        ringJets: 8,
+        ringRadius: 2.1,
+        centerSpeed: 11.2,
+        centerSpread: 0.95,
+        ringUpSpeed: 9.2,
+        ringOutSpeed: 2.35,
+        gravity: 9.8,
+        dropSize: 0.42,
+        plumeBotR: 0.16,
+        plumeTopR: 0.52,
+        plumeH: 5.4,
+        rippleCount: 4,
+        rippleMinR: 1.2,
+        rippleMaxR: 7.4,
+        rippleSpeed: 0.42
+      });
+
+      // 2. 钟楼北侧 190 米人工湖 · 湖心大型景观喷泉（Three.js: x=-4.0, y=0.14, z=-124.0）
+      var lakeFountain = buildFountainSystem({
+        cx: -4.0,
+        cz: -124.0,
+        baseY: 0.14,
+        particleCount: 1300,
+        centerRatio: 0.38,
+        ringJets: 12,
+        ringRadius: 0.8,
+        centerSpeed: 12.6,
+        centerSpread: 1.25,
+        ringUpSpeed: 9.6,
+        ringOutSpeed: 2.9,
+        gravity: 9.8,
+        dropSize: 0.52,
+        plumeBotR: 0.22,
+        plumeTopR: 0.78,
+        plumeH: 7.0,
+        rippleCount: 4,
+        rippleMinR: 1.4,
+        rippleMaxR: 10.5,
+        rippleSpeed: 0.34
+      });
+
+      var systems = [centralFountain, lakeFountain];
+      scene.add(group);
+
+      return {
+        group: group,
+        setNightTint: function (nf) {
+          // 夜景模式下为喷泉水花赋予温润霓虹浅金蓝水景灯光！
+          var dayCol = new THREE.Color(0xf0fbff);
+          var nightCol = new THREE.Color(0x9be6ff);
+          var cMix = dayCol.clone().lerp(nightCol, nf);
+          systems.forEach(function (sys) {
+            sys.mat.color.copy(cMix);
+            sys.plumeMat.color.copy(cMix);
+            sys.plumeMat.opacity = 0.28 + nf * 0.22;
+          });
+        },
+        update: function (elapsed, dt) {
+          var step = Math.min(dt || 0.016, 0.05);
+          for (var s = 0; s < systems.length; s++) {
+            var sys = systems[s];
+            var cfg = sys.cfg;
+            var pos = sys.positions;
+            var vel = sys.velocities;
+            var ages = sys.ages;
+            var pulse = 1.0 + 0.12 * Math.sin(elapsed * 1.7 + s * 1.9);
+
+            for (var i = 0; i < cfg.particleCount; i++) {
+              ages[i] += step;
+              var i3 = i * 3;
+              vel[i3 + 1] -= cfg.gravity * step;
+              pos[i3]     += vel[i3] * step;
+              pos[i3 + 1] += vel[i3 + 1] * step;
+              pos[i3 + 2] += vel[i3 + 2] * step;
+
+              if (pos[i3 + 1] <= cfg.baseY || ages[i] >= sys.lifetimes[i]) {
+                sys.respawnParticle(i, false);
+                // 随水压韵律微调初速度，让喷泉起伏灵动！
+                vel[i3 + 1] *= pulse;
+              }
+            }
+            sys.geo.attributes.position.needsUpdate = true;
+
+            // 水雾主柱脉动 + 轻柔旋转
+            sys.plume.scale.set(
+              0.92 + 0.10 * Math.sin(elapsed * 3.1 + s),
+              pulse,
+              0.92 + 0.10 * Math.cos(elapsed * 2.7 + s)
+            );
+            sys.plume.rotation.y = elapsed * 0.8;
+
+            // 水面涟漪逐层向外晕开消散
+            for (var r = 0; r < sys.ripples.length; r++) {
+              var rp = sys.ripples[r];
+              var u = (elapsed * cfg.rippleSpeed + rp.phase) % 1.0;
+              var rad = cfg.rippleMinR + u * (cfg.rippleMaxR - cfg.rippleMinR);
+              rp.mesh.scale.set(rad, 1, rad);
+              rp.mat.opacity = (1.0 - u) * (1.0 - u) * 0.42;
+            }
+          }
+        }
+      };
+    }
+
+    // 6. 阻尼轨道控制器
+    var controls;
+    if (THREE.OrbitControls) {
+      controls = new THREE.OrbitControls(camera, renderer.domElement);
+      controls.enableDamping = true;
+      controls.dampingFactor = 0.065;
+      controls.maxPolarAngle = Math.PI / 2 - 0.02;
+      controls.minDistance = 10;
+      controls.maxDistance = 760;
+      controls.target.set(-12, 8, -10);
+      controls.autoRotate = false;
+      controls.autoRotateSpeed = 0.5;
+      controls.update();
+    } else {
+      controls = {
+        target: new THREE.Vector3(0, 8, 8),
+        autoRotate: false,
+        update: function () { camera.lookAt(this.target); }
+      };
+    }
+
+    // 7. 严格匹配 7 张实拍照片的 9 大精品机位预设
+    var CAMERA_PRESETS = {
+      overview: {
+        // 1:1 匹配全校 500 亩带标注航拍全景（西起善华公寓/阳光体育馆/西操场，东至东操场/惠盛餐厅/东侧6栋宿舍）
+        pos: new THREE.Vector3(-12, 148, 345),
+        target: new THREE.Vector3(-12, 6, -10)
+      },
+      gate: {
+        pos: new THREE.Vector3(0, 13.5, 160),
+        target: new THREE.Vector3(0, 6.5, 111)
+      },
+      bridge: {
+        pos: new THREE.Vector3(15.5, 2.6, 80.5),
+        target: new THREE.Vector3(-14.0, 5.0, 73.0)
+      },
+      landmark: {
+        pos: new THREE.Vector3(14.5, 4.4, 30.0),
+        target: new THREE.Vector3(-2.2, 8.2, -18)
+      },
+      lake: {
+        pos: new THREE.Vector3(36.0, 5.2, -134.0),
+        target: new THREE.Vector3(-12.0, 14.5, -76.0)
+      },
+      boguan: {
+        pos: new THREE.Vector3(-76.0, 5.6, 96.5),
+        target: new THREE.Vector3(-78.2, 8.2, 73.2)
+      },
+      cafeteria: {
+        pos: new THREE.Vector3(-129.0, 4.4, -52.0),
+        target: new THREE.Vector3(-166.0, 6.8, -92.0)
+      },
+      gym: {
+        pos: new THREE.Vector3(-258.0, 4.8, 114.5),
+        target: new THREE.Vector3(-258.0, 8.8, 64.0)
+      },
+      flowers: {
+        pos: new THREE.Vector3(-82.0, 2.2, 118.2),
+        target: new THREE.Vector3(-168.0, 3.2, 112.5)
+      },
+      stadium: {
+        pos: new THREE.Vector3(192.0, 5.5, 22.0),
+        target: new THREE.Vector3(125.0, 6.2, 22.0)
+      }
+    };
+
+    var cameraAnim = null;
+    function flyTo(pos, target, duration) {
+      cameraAnim = {
+        startTime: performance.now(),
+        duration: duration || 1100,
+        fromPos: camera.position.clone(),
+        toPos: pos.clone(),
+        fromTarget: controls.target.clone(),
+        toTarget: target.clone()
+      };
+    }
+
+    function easeInOutCubic(t) {
+      return t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2;
+    }
+
+    renderer.domElement.addEventListener('pointerdown', function () {
+      cameraAnim = null;
+    });
+
+    // 8. 四大物理光照时段（同步切换天空穹顶、HDR反射贴图、太阳高度、夜景教室与路灯）
+    var TIME_PRESETS = {
+      morning: {
+        topColor: 0x3b84cf,
+        bottomColor: 0xffe2be,
+        envTop: '#3b84cf', envHor: '#ffe2be', envGnd: '#6b6f59',
+        fogColor: 0xf4dfca,
+        fogDensity: 0.00125,
+        sunPos: [185, 78, 105],
+        sunColor: 0xffd29e,
+        sunIntensity: 1.32,
+        hemiSky: 0xffe8d6,
+        hemiGround: 0x6b6f59,
+        hemiIntensity: 0.65,
+        exposure: 1.04,
+        nightFactor: 0.0
+      },
+      noon: {
+        topColor: 0x1b6ed6,
+        bottomColor: 0xd6ecff,
+        envTop: '#1b6ed6', envHor: '#cfe7ff', envGnd: '#69785d',
+        fogColor: 0xd2e7fa,
+        fogDensity: 0.0009,
+        sunPos: [135, 165, 125],
+        sunColor: 0xfff8ec,
+        sunIntensity: 1.48,
+        hemiSky: 0xdff0ff,
+        hemiGround: 0x737d62,
+        hemiIntensity: 0.68,
+        exposure: 1.06,
+        nightFactor: 0.0
+      },
+      sunset: {
+        topColor: 0x263868,
+        bottomColor: 0xf08a52,
+        envTop: '#263868', envHor: '#f08a52', envGnd: '#4c4246',
+        fogColor: 0xde8d62,
+        fogDensity: 0.00135,
+        sunPos: [-195, 52, 78],
+        sunColor: 0xff894a,
+        sunIntensity: 1.38,
+        hemiSky: 0xffa676,
+        hemiGround: 0x4d4347,
+        hemiIntensity: 0.56,
+        exposure: 1.0,
+        nightFactor: 0.36
+      },
+      night: {
+        topColor: 0x050a18,
+        bottomColor: 0x152542,
+        envTop: '#050a18', envHor: '#192b4c', envGnd: '#161c26',
+        fogColor: 0x0e192d,
+        fogDensity: 0.00155,
+        sunPos: [-90, 145, -110],
+        sunColor: 0x7ea6de,
+        sunIntensity: 0.42,
+        hemiSky: 0x2b436e,
+        hemiGround: 0x181f2c,
+        hemiIntensity: 0.44,
+        exposure: 0.96,
+        nightFactor: 1.0
+      }
+    };
+
+    function applyTimePreset(key) {
+      var p = TIME_PRESETS[key];
+      if (!p) return;
+      skyUniforms.topColor.value.setHex(p.topColor);
+      skyUniforms.bottomColor.value.setHex(p.bottomColor);
+      skyUniforms.sunDir.value.set(p.sunPos[0], p.sunPos[1], p.sunPos[2]).normalize();
+      skyUniforms.sunGlowColor.value.setHex(p.sunColor);
+      skyUniforms.sunGlowStrength.value = (key === 'night') ? 0.14 : (key === 'sunset' ? 0.85 : 0.55);
+      if (cloudLayer && cloudLayer.mat) {
+        cloudLayer.mat.color.setHex(key === 'sunset' ? 0xffd0a8 : (key === 'night' ? 0x26395a : 0xffffff));
+        cloudLayer.mat.opacity = (key === 'night') ? 0.25 : 0.72;
+      }
+      setSkyEnvironment(key, p.envTop, p.envHor, p.envGnd);
+
+      scene.fog.color.setHex(p.fogColor);
+      scene.fog.density = p.fogDensity;
+
+      sunLight.position.set(p.sunPos[0], p.sunPos[1], p.sunPos[2]);
+      sunLight.color.setHex(p.sunColor);
+      sunLight.intensity = p.sunIntensity;
+
+      hemiLight.color.setHex(p.hemiSky);
+      hemiLight.groundColor.setHex(p.hemiGround);
+      hemiLight.intensity = p.hemiIntensity;
+      renderer.toneMappingExposure = p.exposure;
+
+      var nf = p.nightFactor;
+      if (campus && campus.animatables) {
+        campus.animatables.glassMat.emissiveIntensity = nf * 0.88;
+        campus.animatables.glassDarkMat.emissiveIntensity = nf * 0.48;
+        campus.animatables.lampBulbMat.emissiveIntensity = 0.15 + nf * 2.4;
+        campus.animatables.streetLightPoints.forEach(function (pt) {
+          pt.intensity = nf * 1.5;
+        });
+      }
+      blenderGlassMats.forEach(function (gm) {
+        gm.emissiveIntensity = nf * 0.72;
+      });
+      if (campus && campus.animatables && campus.animatables.waters) {
+        campus.animatables.waters.syncLighting(key, sunLight.position, p.sunColor);
+      }
+      if (campus && campus.animatables && campus.animatables.fountains) {
+        campus.animatables.fountains.setNightTint(nf);
+      }
+    }
+
+    // 9. 3D 浮动建筑标签（由 finishStartupWithCampus 异步填充）
+    var showLabels = true;
+    var labelElements = [];
+
+    var projVec = new THREE.Vector3();
+    function updateLabels() {
+      if (!showLabels) {
+        labelsLayer.style.display = 'none';
+        return;
+      }
+      labelsLayer.style.display = 'block';
+      var w = window.innerWidth;
+      var h = window.innerHeight;
+      for (var i = 0; i < labelElements.length; i++) {
+        var item = labelElements[i];
+        projVec.copy(item.meta.labelPos);
+        projVec.project(camera);
+        var behind = projVec.z > 1.0;
+        var sx = (projVec.x * 0.5 + 0.5) * w;
+        var sy = (-projVec.y * 0.5 + 0.5) * h;
+        if (behind || sx < -80 || sx > w + 80 || sy < -40 || sy > h + 40) {
+          item.el.style.opacity = '0';
+          item.el.style.pointerEvents = 'none';
+        } else {
+          item.el.style.opacity = '1';
+          item.el.style.pointerEvents = 'auto';
+          item.el.style.left = sx + 'px';
+          item.el.style.top = sy + 'px';
+        }
+      }
+    }
+
+    // 10. 建筑点击详情抽屉
+    var infoPanel = document.getElementById('info-panel');
+    var infoCategory = document.getElementById('info-category');
+    var infoTitle = document.getElementById('info-title');
+    var infoDesc = document.getElementById('info-desc');
+    var infoSpecs = document.getElementById('info-specs');
+    var selectedMeta = null;
+
+    function selectBuilding(meta) {
+      selectedMeta = meta;
+      infoCategory.textContent = meta.category;
+      infoTitle.textContent = meta.name;
+      infoDesc.textContent = meta.desc;
+      infoSpecs.innerHTML = '';
+      meta.specs.forEach(function (sp) {
+        var div = document.createElement('div');
+        div.className = 'spec-item';
+        div.innerHTML = '<div class="spec-label">' + sp.label + '</div><div class="spec-value">' + sp.value + '</div>';
+        infoSpecs.appendChild(div);
+      });
+      infoPanel.classList.remove('hidden');
+    }
+
+    document.getElementById('btn-close-info').addEventListener('click', function () {
+      infoPanel.classList.add('hidden');
+      selectedMeta = null;
+    });
+
+    document.getElementById('btn-focus-selected').addEventListener('click', function () {
+      if (selectedMeta) {
+        flyTo(selectedMeta.focusPos, selectedMeta.focusTarget, 1050);
+      }
+    });
+
+    var raycaster = new THREE.Raycaster();
+    var pointer = new THREE.Vector2();
+    var downPos = { x: 0, y: 0 };
+
+    renderer.domElement.addEventListener('pointerdown', function (e) {
+      downPos.x = e.clientX;
+      downPos.y = e.clientY;
+    });
+
+    renderer.domElement.addEventListener('pointerup', function (e) {
+      if (Math.hypot(e.clientX - downPos.x, e.clientY - downPos.y) > 5) return;
+      pointer.x = (e.clientX / window.innerWidth) * 2 - 1;
+      pointer.y = -(e.clientY / window.innerHeight) * 2 + 1;
+      raycaster.setFromCamera(pointer, camera);
+      if (!campus) return;
+      var hits = raycaster.intersectObjects(campus.clickableMeshes, false);
+      if (hits.length > 0) {
+        var bId = hits[0].object.userData.buildingId;
+        var found = campus.buildingsMeta.find(function (m) { return m.id === bId; });
+        if (found) selectBuilding(found);
+      }
+    });
+
+    // 11. 滏运中学 3D 自由走动小人系统（正版白蓝校服 + 四肢摆动 + 跨拱桥/大台阶地形抬升 + 第一/第三人称）
+    function createStudentAvatar() {
+      var group = new THREE.Group();
+      group.name = 'Fuyun_Student_Avatar';
+
+      var matWhite = new THREE.MeshStandardMaterial({ color: 0xf4f6f9, roughness: 0.62, metalness: 0.02 });
+      var matNavy = new THREE.MeshStandardMaterial({ color: 0x1d2b46, roughness: 0.68, metalness: 0.04 });
+      var matRedStripe = new THREE.MeshStandardMaterial({ color: 0xb8352c, roughness: 0.55 });
+      var matSkin = new THREE.MeshStandardMaterial({ color: 0xf2c6a0, roughness: 0.58 });
+      var matHair = new THREE.MeshStandardMaterial({ color: 0x1a1718, roughness: 0.78 });
+      var matShoe = new THREE.MeshStandardMaterial({ color: 0xffffff, roughness: 0.52 });
+      var matBag = new THREE.MeshStandardMaterial({ color: 0x2a3b5c, roughness: 0.72 });
+
+      var bodyPivot = new THREE.Group();
+      group.add(bodyPivot);
+
+      // 躯干（滏运中学白蓝校服上衣）
+      var torso = new THREE.Mesh(new THREE.BoxGeometry(0.40, 0.56, 0.23), matWhite);
+      torso.position.set(0, 1.07, 0);
+      bodyPivot.add(torso);
+
+      // 藏青校服肩部/领口撞色 + 红色细节边条
+      var yoke = new THREE.Mesh(new THREE.BoxGeometry(0.42, 0.14, 0.245), matNavy);
+      yoke.position.set(0, 1.29, 0);
+      bodyPivot.add(yoke);
+      var stripe = new THREE.Mesh(new THREE.BoxGeometry(0.425, 0.032, 0.248), matRedStripe);
+      stripe.position.set(0, 1.21, 0);
+      bodyPivot.add(stripe);
+
+      // 校园书包
+      var bag = new THREE.Mesh(new THREE.BoxGeometry(0.30, 0.38, 0.14), matBag);
+      bag.position.set(0, 1.08, -0.17);
+      bodyPivot.add(bag);
+
+      // 颈部与头部
+      var neck = new THREE.Mesh(new THREE.CylinderGeometry(0.055, 0.062, 0.09, 10), matSkin);
+      neck.position.set(0, 1.39, 0);
+      bodyPivot.add(neck);
+
+      var head = new THREE.Mesh(new THREE.SphereGeometry(0.145, 16, 14), matSkin);
+      head.position.set(0, 1.54, 0);
+      bodyPivot.add(head);
+
+      // 发型
+      var hairTop = new THREE.Mesh(new THREE.SphereGeometry(0.152, 16, 12, 0, Math.PI * 2, 0, Math.PI * 0.58), matHair);
+      hairTop.position.set(0, 1.55, -0.01);
+      bodyPivot.add(hairTop);
+      var hairBack = new THREE.Mesh(new THREE.BoxGeometry(0.24, 0.14, 0.11), matHair);
+      hairBack.position.set(0, 1.50, -0.10);
+      bodyPivot.add(hairBack);
+
+      // 双眼（朝 +Z 方向为角色正面）
+      var eyeL = new THREE.Mesh(new THREE.SphereGeometry(0.018, 8, 8), matHair);
+      eyeL.position.set(-0.048, 1.54, 0.132);
+      var eyeR = eyeL.clone();
+      eyeR.position.x = 0.048;
+      bodyPivot.add(eyeL, eyeR);
+
+      // 左右手臂（带枢轴以便摆臂）
+      function makeArm(sideSign) {
+        var pivot = new THREE.Group();
+        pivot.position.set(sideSign * 0.26, 1.30, 0);
+        var sleeve = new THREE.Mesh(new THREE.CylinderGeometry(0.058, 0.050, 0.46, 10), matWhite);
+        sleeve.position.set(0, -0.22, 0);
+        var cuff = new THREE.Mesh(new THREE.CylinderGeometry(0.052, 0.050, 0.07, 10), matNavy);
+        cuff.position.set(0, -0.44, 0);
+        var hand = new THREE.Mesh(new THREE.SphereGeometry(0.048, 10, 8), matSkin);
+        hand.position.set(0, -0.50, 0);
+        pivot.add(sleeve, cuff, hand);
+        return pivot;
+      }
+      var leftArm = makeArm(-1);
+      var rightArm = makeArm(1);
+      bodyPivot.add(leftArm, rightArm);
+
+      // 左右腿（藏青校裤 + 白色运动鞋）
+      function makeLeg(sideSign) {
+        var pivot = new THREE.Group();
+        pivot.position.set(sideSign * 0.11, 0.79, 0);
+        var pant = new THREE.Mesh(new THREE.CylinderGeometry(0.075, 0.062, 0.68, 10), matNavy);
+        pant.position.set(0, -0.34, 0);
+        var shoe = new THREE.Mesh(new THREE.BoxGeometry(0.11, 0.09, 0.22), matShoe);
+        shoe.position.set(0, -0.73, 0.045);
+        pivot.add(pant, shoe);
+        return pivot;
+      }
+      var leftLeg = makeLeg(-1);
+      var rightLeg = makeLeg(1);
+      bodyPivot.add(leftLeg, rightLeg);
+
+      // 脚下柔和光环（方便在 500 亩大校园中快速定位小人）
+      var ringGeo = new THREE.RingGeometry(0.32, 0.44, 28);
+      ringGeo.rotateX(-Math.PI / 2);
+      var ringMat = new THREE.MeshBasicMaterial({ color: 0xe7b861, transparent: true, opacity: 0.55, side: THREE.DoubleSide, depthWrite: false });
+      var ring = new THREE.Mesh(ringGeo, ringMat);
+      ring.position.y = 0.03;
+      group.add(ring);
+
+      group.traverse(function (o) {
+        if (o.isMesh && o !== ring) {
+          o.castShadow = true;
+          o.receiveShadow = true;
+        }
+      });
+
+      group.visible = false;
+      scene.add(group);
+      return {
+        group: group,
+        bodyPivot: bodyPivot,
+        leftArm: leftArm,
+        rightArm: rightArm,
+        leftLeg: leftLeg,
+        rightLeg: rightLeg,
+        ring: ring
+      };
+    }
+
+    var avatar = createStudentAvatar();
+    var walkState = {
+      active: false,
+      firstPerson: false,
+      pos: new THREE.Vector3(0, 0.16, 98.0),
+      yaw: Math.PI, // 面朝正北（-Z 方向，正对汉白玉拱桥与钟楼中轴大道）
+      vy: 0,
+      onGround: true,
+      stridePhase: 0,
+      savedCamPos: null,
+      savedTarget: null
+    };
+
+    var WALK_TELEPORT_POINTS = {
+      gate:       { x: 0,     z: 102.0, yaw: Math.PI },
+      bridge:     { x: 0,     z: 88.0,  yaw: Math.PI },
+      landmark:   { x: 0,     z: 24.0,  yaw: Math.PI },
+      lake:       { x: 0,     z: -95.0, yaw: Math.PI },
+      boguan:     { x: -76.0, z: 90.0,  yaw: Math.PI },
+      zhixin:     { x: 76.0,  z: 90.0,  yaw: Math.PI },
+      cafeteria:  { x: -168.0, z: -66.0, yaw: Math.PI },
+      gym:        { x: -258.0, z: 96.0,  yaw: Math.PI },
+      flowers:    { x: -120.0, z: 117.8, yaw: -Math.PI * 0.5 },
+      stadium:    { x: 132.8, z: 32.3,  yaw: -Math.PI * 0.5 }, // 正对东操场看台混凝土楼梯与三色阶梯！
+      grandstand: { x: 132.8, z: 32.3,  yaw: -Math.PI * 0.5 }
+    };
+
+    // 真实 3D 网格地形射线检测（支持直接走上东操场三色看台、主席台钢梯、汉白玉拱桥、阳光体育馆18级大台阶、思源餐厅斜梯！）
+    var walkRaycaster = new THREE.Raycaster();
+    var downVec = new THREE.Vector3(0, -1, 0);
+    var rayOrigin = new THREE.Vector3();
+    var wallDir = new THREE.Vector3();
+    var hitNormalMat = new THREE.Matrix3();
+    var hitWorldNormal = new THREE.Vector3();
+
+    function getHitWorldNormalY(hit) {
+      if (!hit || !hit.face) return 1.0;
+      hitNormalMat.getNormalMatrix(hit.object.matrixWorld);
+      hitWorldNormal.copy(hit.face.normal).applyMatrix3(hitNormalMat).normalize();
+      return Math.abs(hitWorldNormal.y);
+    }
+
+    function getNearbyColliders(x, z, pad) {
+      var res = [];
+      for (var i = 0; i < collidableEntries.length; i++) {
+        var b = collidableEntries[i].box;
+        if (x >= b.min.x - pad && x <= b.max.x + pad && z >= b.min.z - pad && z <= b.max.z + pad) {
+          res.push(collidableEntries[i].mesh);
+        }
+      }
+      return res;
+    }
+
+    function isInsideDeepWater(x, z) {
+      // 1. 钟楼 190m 生态人工湖（不允许小人掉进湖底）
+      var dxL = x / 91.0;
+      var dzL = (z + 125.0) / 21.5;
+      if (dxL * dxL + dzL * dzL < 0.94) return true;
+      // 2. 中心半月池（桥面中央 |x| <= 3.1 允许走上拱桥，左右池水区阻挡）
+      if (Math.abs(x) > 3.1 && z <= 84.5 && z >= 70.6) {
+        var dxP = x / 18.6;
+        var dzP = (84.8 - z) / 13.8;
+        if (dzP > 0 && dxP * dxP + dzP * dzP < 0.96) return true;
+      }
+      return false;
+    }
+
+    function getCampusGroundHeight(x, z, refY) {
+      var curY = (typeof refY === 'number') ? refY : 0.16;
+      var bestY = 0.16;
+
+      // 拱桥中心曲面保底高度，确保跨桥步履极其顺滑
+      if (Math.abs(x) <= 3.1 && z >= 69.0 && z <= 86.0) {
+        var t = Math.max(0, Math.min(1, (z - 69.3) / 16.4));
+        bestY = Math.max(bestY, 0.26 + Math.sin(t * Math.PI) * 2.28);
+      }
+
+      if (collidableEntries.length > 0) {
+        var nearby = getNearbyColliders(x, z, 0.35);
+        if (nearby.length > 0) {
+          var maxStepUp = 0.95; // 允许平滑跨上 0.29m 混凝土楼梯、0.58m 看台台阶与 0.25m 体育馆台阶，但绝不瞬移到屋顶！
+          rayOrigin.set(x, curY + maxStepUp, z);
+          walkRaycaster.set(rayOrigin, downVec);
+          walkRaycaster.near = 0.02;
+          walkRaycaster.far = curY + 14.0;
+          var hits = walkRaycaster.intersectObjects(nearby, false);
+          for (var i = 0; i < hits.length; i++) {
+            var hy = hits[i].point.y;
+            if (hy <= curY + maxStepUp && hy >= bestY) {
+              // 只踩在近似水平的可站立顶面（过滤纯竖直墙面擦边）
+              if (getHitWorldNormalY(hits[i]) > 0.45) {
+                bestY = hy;
+                break;
+              }
+            }
+          }
+        }
+      }
+      return bestY;
+    }
+
+    function isBlockedHorizontally(fromX, fromZ, toX, toZ, curY) {
+      if (toX < -348 || toX > 302 || toZ < -152 || toZ > 136) return true;
+      if (isInsideDeepWater(toX, toZ)) return true;
+
+      var dx = toX - fromX;
+      var dz = toZ - fromZ;
+      var dist = Math.hypot(dx, dz);
+      if (dist < 1e-5) return false;
+
+      var nearby = getNearbyColliders(toX, toZ, 1.2);
+      if (nearby.length === 0) return false;
+
+      wallDir.set(dx / dist, 0, dz / dist);
+      var checkDist = dist + 0.44; // 小人身体碰撞半径 0.44m
+      // 仅检测腰部以上（curY + 0.96 与 curY + 1.48），让脚部 <= 0.92m 的台阶/看台可顺畅登上去，同时彻底阻挡建筑墙体与看台背墙穿模！
+      var probeHeights = [curY + 0.98, curY + 1.48];
+      for (var p = 0; p < probeHeights.length; p++) {
+        rayOrigin.set(fromX, probeHeights[p], fromZ);
+        walkRaycaster.set(rayOrigin, wallDir);
+        walkRaycaster.near = 0.02;
+        walkRaycaster.far = checkDist;
+        var hits = walkRaycaster.intersectObjects(nearby, false);
+        for (var h = 0; h < hits.length; h++) {
+          if (getHitWorldNormalY(hits[h]) < 0.55) {
+            return true;
+          }
+        }
+      }
+      return false;
+    }
+
+    var btnWalkMode = document.getElementById('btn-walk-mode');
+    var walkHud = document.getElementById('walk-hud');
+    var walkViewBadge = document.getElementById('walk-view-badge');
+    var btnWalkGrandstand = document.getElementById('btn-walk-grandstand');
+    var btnWalkPov = document.getElementById('btn-walk-pov');
+    var btnWalkExit = document.getElementById('btn-walk-exit');
+    var touchWalkPad = document.getElementById('touch-walk-pad');
+
+    function placeWalkCameraImmediate() {
+      var headY = walkState.pos.y + 1.56;
+      if (walkState.firstPerson) {
+        controls.minDistance = 0.05;
+        controls.maxDistance = 0.25;
+        controls.maxPolarAngle = Math.PI * 0.85;
+        controls.target.set(
+          walkState.pos.x + Math.sin(walkState.yaw) * 0.15,
+          headY,
+          walkState.pos.z + Math.cos(walkState.yaw) * 0.15
+        );
+        camera.position.set(walkState.pos.x, headY, walkState.pos.z);
+        avatar.group.visible = false;
+      } else {
+        controls.minDistance = 3.2;
+        controls.maxDistance = 26.0;
+        controls.maxPolarAngle = Math.PI / 2 - 0.03;
+        controls.target.set(walkState.pos.x, walkState.pos.y + 1.45, walkState.pos.z);
+        camera.position.set(
+          walkState.pos.x - Math.sin(walkState.yaw) * 7.5,
+          walkState.pos.y + 3.6,
+          walkState.pos.z - Math.cos(walkState.yaw) * 7.5
+        );
+        avatar.group.visible = true;
+      }
+      controls.update();
+    }
+
+    function setWalkMode(enabled) {
+      if (walkState.active === enabled) return;
+      walkState.active = enabled;
+      cameraAnim = null;
+
+      if (enabled) {
+        walkState.savedCamPos = camera.position.clone();
+        walkState.savedTarget = controls.target.clone();
+        controls.autoRotate = false;
+        btnAuto.classList.remove('active');
+        infoPanel.classList.add('hidden');
+        walkState.pos.y = getCampusGroundHeight(walkState.pos.x, walkState.pos.z, walkState.pos.y);
+        walkState.vy = 0;
+        walkState.onGround = true;
+        avatar.group.position.copy(walkState.pos);
+        avatar.group.rotation.y = walkState.yaw;
+        avatar.group.visible = !walkState.firstPerson;
+        placeWalkCameraImmediate();
+        btnWalkMode.classList.add('walk-active');
+        btnWalkMode.textContent = '🚶 漫步中 (ESC退出)';
+        walkHud.classList.remove('hidden');
+        if (touchWalkPad) touchWalkPad.classList.remove('hidden');
+        walkViewBadge.textContent = walkState.firstPerson ? '👁️ 第一人称漫步' : '🚶 第三人称漫步';
+        showToast('🚶 已开启真实物理碰撞漫步！可直接登东操场三色看台、跨汉白玉拱桥、爬体育馆大台阶，建筑墙体零穿模！', 4800);
+      } else {
+        avatar.group.visible = false;
+        controls.minDistance = 8;
+        controls.maxDistance = 760;
+        controls.maxPolarAngle = Math.PI / 2 - 0.02;
+        btnWalkMode.classList.remove('walk-active');
+        btnWalkMode.textContent = '🚶 小人走动';
+        walkHud.classList.add('hidden');
+        if (touchWalkPad) touchWalkPad.classList.add('hidden');
+        if (walkState.savedCamPos && walkState.savedTarget) {
+          flyTo(walkState.savedCamPos, walkState.savedTarget, 850);
+        }
+      }
+    }
+
+    function toggleWalkPOV() {
+      if (!walkState.active) return;
+      walkState.firstPerson = !walkState.firstPerson;
+      walkViewBadge.textContent = walkState.firstPerson ? '👁️ 第一人称漫步' : '🚶 第三人称漫步';
+      placeWalkCameraImmediate();
+      showToast(walkState.firstPerson ? '👁️ 已切换至第一人称校园实景视角' : '🚶 已切换至第三人称跟随视角', 2200);
+    }
+
+    function teleportStudentTo(key) {
+      var pt = WALK_TELEPORT_POINTS[key];
+      if (!pt) return;
+      walkState.pos.set(pt.x, getCampusGroundHeight(pt.x, pt.z, 0.2), pt.z);
+      walkState.yaw = pt.yaw;
+      walkState.vy = 0;
+      walkState.onGround = true;
+      avatar.group.position.copy(walkState.pos);
+      avatar.group.rotation.y = walkState.yaw;
+      placeWalkCameraImmediate();
+    }
+
+    if (btnWalkMode) {
+      btnWalkMode.addEventListener('click', function () {
+        setWalkMode(!walkState.active);
+      });
+    }
+    if (btnWalkGrandstand) {
+      btnWalkGrandstand.addEventListener('click', function () {
+        teleportStudentTo('grandstand');
+        showToast('🏟️ 已来到东操场看台台阶前！按 W 即可沿着楼梯一步步登上三色看台与主席台！', 3600);
+      });
+    }
+    if (btnWalkPov) {
+      btnWalkPov.addEventListener('click', toggleWalkPOV);
+    }
+    if (btnWalkExit) {
+      btnWalkExit.addEventListener('click', function () {
+        setWalkMode(false);
+      });
+    }
+    // 手机端虚拟按键绑定
+    if (touchWalkPad) {
+      touchWalkPad.querySelectorAll('.touch-key').forEach(function (tk) {
+        var code = tk.getAttribute('data-key');
+        tk.addEventListener('pointerdown', function (ev) {
+          ev.preventDefault();
+          keys[code] = true;
+          if (code === 'Space' && walkState.active && walkState.onGround) {
+            walkState.vy = 6.6;
+            walkState.onGround = false;
+          }
+        });
+        var release = function () { keys[code] = false; };
+        tk.addEventListener('pointerup', release);
+        tk.addEventListener('pointercancel', release);
+        tk.addEventListener('pointerleave', release);
+      });
+    }
+
+    // 11b. WASD + Q/E 键盘自由漫游飞行 / 小人自由走动
+    var keys = {};
+    window.addEventListener('keydown', function (e) {
+      keys[e.code] = true;
+      if (walkState.active) {
+        if (e.code === 'KeyV') {
+          toggleWalkPOV();
+        } else if (e.code === 'Escape') {
+          setWalkMode(false);
+        } else if (e.code === 'Space' && walkState.onGround) {
+          e.preventDefault();
+          walkState.vy = 6.6;
+          walkState.onGround = false;
+        }
+      }
+    });
+    window.addEventListener('keyup', function (e) { keys[e.code] = false; });
+
+    var moveForward = new THREE.Vector3();
+    var moveRight = new THREE.Vector3();
+    var moveDelta = new THREE.Vector3();
+    var prevTargetPos = new THREE.Vector3();
+
+    function updateWalkAvatar(dt) {
+      var running = !!(keys['ShiftLeft'] || keys['ShiftRight']);
+      var speed = running ? 15.5 : 6.8;
+
+      camera.getWorldDirection(moveForward);
+      moveForward.y = 0;
+      if (moveForward.lengthSq() > 0.0001) moveForward.normalize();
+      moveRight.crossVectors(moveForward, camera.up).normalize();
+
+      moveDelta.set(0, 0, 0);
+      if (keys['KeyW'] || keys['ArrowUp']) moveDelta.add(moveForward);
+      if (keys['KeyS'] || keys['ArrowDown']) moveDelta.sub(moveForward);
+      if (keys['KeyD'] || keys['ArrowRight']) moveDelta.add(moveRight);
+      if (keys['KeyA'] || keys['ArrowLeft']) moveDelta.sub(moveRight);
+
+      var isMoving = moveDelta.lengthSq() > 0.0001;
+      var oldX = walkState.pos.x;
+      var oldY = walkState.pos.y;
+      var oldZ = walkState.pos.z;
+
+      if (isMoving) {
+        moveDelta.normalize();
+        var tryX = walkState.pos.x + moveDelta.x * speed * dt;
+        var tryZ = walkState.pos.z + moveDelta.z * speed * dt;
+
+        // 真实 3D 墙体碰撞 + 沿墙平滑滑动（支持走上所有看台与台阶，同时绝不穿模进建筑墙内！）
+        if (!isBlockedHorizontally(oldX, oldZ, tryX, tryZ, oldY)) {
+          walkState.pos.x = tryX;
+          walkState.pos.z = tryZ;
+        } else if (!isBlockedHorizontally(oldX, oldZ, tryX, oldZ, oldY)) {
+          walkState.pos.x = tryX;
+        } else if (!isBlockedHorizontally(oldX, oldZ, oldX, tryZ, oldY)) {
+          walkState.pos.z = tryZ;
+        }
+
+        var targetYaw = Math.atan2(moveDelta.x, moveDelta.z);
+        var diff = targetYaw - walkState.yaw;
+        while (diff > Math.PI) diff -= Math.PI * 2;
+        while (diff < -Math.PI) diff += Math.PI * 2;
+        walkState.yaw += diff * Math.min(1, dt * 12);
+      }
+
+      // 重力与真实 3D 网格台阶/看台/拱桥平滑高度跟随
+      var groundY = getCampusGroundHeight(walkState.pos.x, walkState.pos.z, walkState.pos.y);
+      if (!walkState.onGround) {
+        walkState.vy -= 18.5 * dt;
+        walkState.pos.y += walkState.vy * dt;
+        if (walkState.pos.y <= groundY) {
+          walkState.pos.y = groundY;
+          walkState.vy = 0;
+          walkState.onGround = true;
+        }
+      } else if (walkState.pos.y - groundY > 0.72) {
+        // 从高处（如看台边缘）走下时自然下落，而非瞬间吸附
+        walkState.onGround = false;
+        walkState.vy = 0;
+      } else {
+        walkState.pos.y += (groundY - walkState.pos.y) * Math.min(1, dt * 18);
+      }
+
+      // 步态动画（摆臂 + 迈腿 + 微幅起伏）
+      if (isMoving && walkState.onGround) {
+        walkState.stridePhase += dt * (running ? 14.5 : 9.2);
+        var amp = running ? 0.82 : 0.56;
+        var s = Math.sin(walkState.stridePhase);
+        avatar.leftLeg.rotation.x = s * amp;
+        avatar.rightLeg.rotation.x = -s * amp;
+        avatar.leftArm.rotation.x = -s * amp * 0.85;
+        avatar.rightArm.rotation.x = s * amp * 0.85;
+        avatar.bodyPivot.position.y = Math.abs(Math.cos(walkState.stridePhase)) * (running ? 0.08 : 0.045);
+      } else if (!walkState.onGround) {
+        avatar.leftLeg.rotation.x = 0.35;
+        avatar.rightLeg.rotation.x = -0.28;
+        avatar.leftArm.rotation.x = -0.65;
+        avatar.rightArm.rotation.x = -0.65;
+        avatar.bodyPivot.position.y = 0;
+      } else {
+        var damp = Math.min(1, dt * 10);
+        avatar.leftLeg.rotation.x *= (1 - damp);
+        avatar.rightLeg.rotation.x *= (1 - damp);
+        avatar.leftArm.rotation.x *= (1 - damp);
+        avatar.rightArm.rotation.x *= (1 - damp);
+        avatar.bodyPivot.position.y *= (1 - damp);
+      }
+
+      avatar.group.position.copy(walkState.pos);
+      avatar.group.rotation.y = walkState.yaw;
+
+      // 镜头平滑跟随小人位移，同时保留鼠标自由 360° 环视与滚轮缩放
+      var dx = walkState.pos.x - oldX;
+      var dy = walkState.pos.y - oldY;
+      var dz = walkState.pos.z - oldZ;
+      camera.position.x += dx;
+      camera.position.y += dy;
+      camera.position.z += dz;
+      controls.target.x += dx;
+      controls.target.y += dy;
+      controls.target.z += dz;
+
+      if (walkState.firstPerson) {
+        var eyeY = walkState.pos.y + 1.56;
+        prevTargetPos.copy(controls.target).sub(camera.position);
+        camera.position.set(walkState.pos.x, eyeY, walkState.pos.z);
+        controls.target.copy(camera.position).add(prevTargetPos);
+      } else {
+        var desiredTy = walkState.pos.y + 1.45;
+        controls.target.x += (walkState.pos.x - controls.target.x) * Math.min(1, dt * 10);
+        controls.target.y += (desiredTy - controls.target.y) * Math.min(1, dt * 10);
+        controls.target.z += (walkState.pos.z - controls.target.z) * Math.min(1, dt * 10);
+      }
+    }
+
+    function handleKeyboardFlight(dt) {
+      if (walkState.active) {
+        updateWalkAvatar(dt);
+        return;
+      }
+      var speed = 42 * dt;
+      var moved = false;
+      moveDelta.set(0, 0, 0);
+
+      camera.getWorldDirection(moveForward);
+      moveForward.y = 0;
+      if (moveForward.lengthSq() > 0.0001) moveForward.normalize();
+      moveRight.crossVectors(moveForward, camera.up).normalize();
+
+      if (keys['KeyW'] || keys['ArrowUp']) { moveDelta.addScaledVector(moveForward, speed); moved = true; }
+      if (keys['KeyS'] || keys['ArrowDown']) { moveDelta.addScaledVector(moveForward, -speed); moved = true; }
+      if (keys['KeyD'] || keys['ArrowRight']) { moveDelta.addScaledVector(moveRight, speed); moved = true; }
+      if (keys['KeyA'] || keys['ArrowLeft']) { moveDelta.addScaledVector(moveRight, -speed); moved = true; }
+      if (keys['KeyE'] || keys['Space']) { moveDelta.y += speed * 0.65; moved = true; }
+      if (keys['KeyQ'] || keys['ShiftLeft'] || keys['ShiftRight']) { moveDelta.y -= speed * 0.65; moved = true; }
+
+      if (moved) {
+        cameraAnim = null;
+        if (camera.position.y + moveDelta.y < 1.8) moveDelta.y = 1.8 - camera.position.y;
+        camera.position.add(moveDelta);
+        controls.target.add(moveDelta);
+      }
+    }
+
+    // 12. 绑定 UI 事件
+    var camBtns = document.querySelectorAll('#camera-presets .cam-btn');
+    camBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var presetKey = btn.getAttribute('data-preset');
+        var preset = CAMERA_PRESETS[presetKey];
+        if (!preset) return;
+        camBtns.forEach(function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+
+        if (walkState.active) {
+          if (presetKey === 'overview') {
+            walkState.savedCamPos = preset.pos.clone();
+            walkState.savedTarget = preset.target.clone();
+            setWalkMode(false);
+            return;
+          }
+          if (WALK_TELEPORT_POINTS[presetKey]) {
+            teleportStudentTo(presetKey);
+            showToast('🚶 小人已瞬移至：' + btn.textContent.trim(), 2200);
+            return;
+          }
+        }
+
+        flyTo(preset.pos, preset.target, 1150);
+
+        var matched = campus ? campus.buildingsMeta.find(function (m) { return m.id === presetKey; }) : null;
+        if (matched && presetKey !== 'overview') {
+          selectBuilding(matched);
+        } else if (presetKey === 'overview') {
+          infoPanel.classList.add('hidden');
+        }
+      });
+    });
+
+    var timeBtns = document.querySelectorAll('#time-controls .tool-btn');
+    timeBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var tk = btn.getAttribute('data-time');
+        timeBtns.forEach(function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+        applyTimePreset(tk);
+      });
+    });
+
+    var btnLabels = document.getElementById('btn-labels');
+    btnLabels.addEventListener('click', function () {
+      showLabels = !showLabels;
+      btnLabels.classList.toggle('active', showLabels);
+    });
+
+    var btnAuto = document.getElementById('btn-autorotate');
+    btnAuto.addEventListener('click', function () {
+      controls.autoRotate = !controls.autoRotate;
+      btnAuto.classList.toggle('active', controls.autoRotate);
+    });
+
+    var helpModal = document.getElementById('help-modal');
+    var btnHelp = document.getElementById('btn-help');
+    btnHelp.addEventListener('click', function () {
+      helpModal.classList.toggle('hidden');
+      btnHelp.classList.toggle('active', !helpModal.classList.contains('hidden'));
+    });
+    document.getElementById('btn-close-help').addEventListener('click', function () {
+      helpModal.classList.add('hidden');
+      btnHelp.classList.remove('active');
+    });
+
+    var toastEl = document.getElementById('toast');
+    var toastTimer = null;
+    function showToast(msg, ms) {
+      toastEl.textContent = msg;
+      toastEl.classList.remove('hidden');
+      if (toastTimer) clearTimeout(toastTimer);
+      toastTimer = setTimeout(function () {
+        toastEl.classList.add('hidden');
+      }, ms || 3200);
+    }
+
+    function downloadBlob(blob, filename) {
+      var url = URL.createObjectURL(blob);
+      var a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      setTimeout(function () { URL.revokeObjectURL(url); }, 2500);
+    }
+
+    document.getElementById('btn-export-glb').addEventListener('click', function () {
+      if (!THREE.GLTFExporter) {
+        showToast('⚠️ GLB 导出器未加载，请检查网络后刷新页面。');
+        return;
+      }
+      showToast('📦 正在打包导出河北滏运中学高写实 3D 模型 (.glb)...', 6000);
+      setTimeout(function () {
+        var exporter = new THREE.GLTFExporter();
+        exporter.parse(
+          campus.root,
+          function (result) {
+            if (result instanceof ArrayBuffer) {
+              downloadBlob(new Blob([result], { type: 'model/gltf-binary' }), '河北滏运中学_3D高写实校园模型.glb');
+              showToast('✅ 已导出 河北滏运中学_3D高写实校园模型.glb（支持 Blender / SketchUp / C4D / Unity）', 4800);
+            } else {
+              downloadBlob(new Blob([JSON.stringify(result)], { type: 'application/json' }), '河北滏运中学_3D高写实校园模型.gltf');
+              showToast('✅ 已导出 河北滏运中学_3D高写实校园模型.gltf', 4000);
+            }
+          },
+          function (err) {
+            console.error('GLB Export Error:', err);
+            showToast('❌ GLB 导出失败，请查看控制台日志。');
+          },
+          { binary: true, onlyVisible: true }
+        );
+      }, 60);
+    });
+
+    document.getElementById('btn-export-obj').addEventListener('click', function () {
+      if (!THREE.OBJExporter) {
+        showToast('⚠️ OBJ 导出器未加载，请检查网络后刷新页面。');
+        return;
+      }
+      showToast('📐 正在生成 OBJ 3D 网格模型...', 5000);
+      setTimeout(function () {
+        try {
+          var exporter = new THREE.OBJExporter();
+          var objText = exporter.parse(campus.root);
+          downloadBlob(new Blob([objText], { type: 'text/plain;charset=utf-8' }), '河北滏运中学_3D高写实校园模型.obj');
+          showToast('✅ 已导出 河北滏运中学_3D高写实校园模型.obj', 4200);
+        } catch (err) {
+          console.error('OBJ Export Error:', err);
+          showToast('❌ OBJ 导出失败，请尝试导出 GLB 格式。');
+        }
+      }, 60);
+    });
+
+    window.addEventListener('resize', function () {
+      camera.aspect = window.innerWidth / window.innerHeight;
+      camera.updateProjectionMatrix();
+      renderer.setSize(window.innerWidth, window.innerHeight);
+    });
+
+    // 等待异步 GLB 模型加载完毕后再调用 finishStartupWithCampus 隐藏加载遮罩
+    var clock = new THREE.Clock();
+    function animate() {
+      requestAnimationFrame(animate);
+      var dt = Math.min(clock.getDelta(), 0.05);
+      var elapsed = clock.getElapsedTime();
+
+      if (cameraAnim) {
+        var progress = Math.min((performance.now() - cameraAnim.startTime) / cameraAnim.duration, 1.0);
+        var e = easeInOutCubic(progress);
+        camera.position.lerpVectors(cameraAnim.fromPos, cameraAnim.toPos, e);
+        controls.target.lerpVectors(cameraAnim.fromTarget, cameraAnim.toTarget, e);
+        if (progress >= 1.0) cameraAnim = null;
+      }
+
+      handleKeyboardFlight(dt);
+      controls.update();
+      if (cloudLayer) cloudLayer.update(dt);
+      if (campus && campus.update) campus.update(elapsed, dt);
+      renderer.render(scene, camera);
+      updateLabels();
+    }
+
+    startLoadingCampusModel();
+    animate();
+  }
+
+  global.initFuyunCampusApp = initFuyunCampusApp;
+})(window);

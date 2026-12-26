@@ -45,6 +45,21 @@
         <button class="tool-btn" data-time="night">🌙 夜景</button>
       </div>
       <div class="divider"></div>
+      <!-- 四季切换 -->
+      <div class="btn-group" id="season-controls" title="切换春夏秋冬四季校园景观">
+        <button class="tool-btn" data-season="spring">🌸 春</button>
+        <button class="tool-btn active" data-season="summer">🌿 夏</button>
+        <button class="tool-btn" data-season="autumn">🍂 秋</button>
+        <button class="tool-btn" data-season="winter">⛄ 冬</button>
+      </div>
+      <div class="divider"></div>
+      <!-- 动态天气切换 -->
+      <div class="btn-group" id="weather-controls" title="切换晴天 / 下雨 / 下雪动态天气">
+        <button class="tool-btn active" data-weather="clear">☀️ 晴</button>
+        <button class="tool-btn" data-weather="rain">🌧️ 下雨</button>
+        <button class="tool-btn" data-weather="snow">❄️ 下雪</button>
+      </div>
+      <div class="divider"></div>
       <!-- 交互功能 -->
       <button class="tool-btn accent" id="btn-walk-mode" title="切换小人自由走动模式（WASD行走 / Shift跑步 / 空格跳跃 / V切换第一/第三人称）">🚶 小人走动</button>
       <button class="tool-btn active" id="btn-labels" title="显示/隐藏建筑标签">🏷️ 标签</button>
@@ -202,7 +217,7 @@
 
       function bootCampusApp() {
         setProgress(58, '正在初始化河北滏运中学 3D 数字校园...');
-        loadLocalScript('js/app.js?v=11', function () {
+        loadLocalScript('js/app.js?v=12', function () {
           if (window.initFuyunCampusApp) {
             window.initFuyunCampusApp();
           }

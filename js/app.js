@@ -211,34 +211,46 @@
     fillLight.position.set(-150, 90, -120);
     scene.add(fillLight);
 
-    // 5. 声明 Blender 5.3 模型元数据、世界空间建筑微肌理增强与真实 3D 物理碰撞缓存
+    // 5. 声明 Blender 5.3 模型元数据、四季积雪/雨湿世界空间着色器与真实 3D 物理碰撞缓存
     var campus = null;
     var blenderGlassMats = [];
     var blenderLampMats = [];
+    var foliageCardMats = []; // { mat, kind: 'deciduous'|'willow'|'boxwood'|'rose_foliage'|'rose_bloom' }
+    var wetSurfaceMats = [];  // { mat, baseRough, baseEnv } 下雨时路面/广场自动变湿润反光
     var collidableEntries = []; // { mesh, box } 用于 60fps 真实阶梯/看台登高与防穿模墙体碰撞
     var enhancedMatSet = {};
+
+    // 全局实时四季/天气共享 Shader Uniforms（所有建筑屋顶、广场、草坪、操场秒速同步积雪/秋色/雨湿！）
+    var envShaderUniforms = {
+      uSnowCover: { value: 0.0 },
+      uWetness: { value: 0.0 },
+      uGrassTint: { value: new THREE.Color(1.0, 1.0, 1.0) },
+      uFarmTint: { value: new THREE.Color(1.0, 1.0, 1.0) }
+    };
 
     function applyWorldSpaceDetailShader(mat) {
       if (!mat || !mat.name || enhancedMatSet[mat.uuid]) return;
       var name = mat.name;
-      var snippet = null;
+      if (name.indexOf('Water') !== -1 || name.indexOf('Glass') !== -1 || name === 'Mat_FloodlightGlow' || name === 'Mat_LEDScreen') {
+        return;
+      }
+
+      var snippet = '';
+      var canAccumulateSnow = true;
 
       if (name === 'Mat_TurfGreen') {
-        // 足球场 6 米交替割草双色条纹 + 微细人造草丝噪点
         snippet = [
           'float stripe = step(0.0, sin(vFuyunWorldPos.z * 0.5236));',
           'float grain = fract(sin(dot(floor(vFuyunWorldPos.xz * 7.5), vec2(12.9898, 78.233))) * 43758.5453);',
-          'diffuseColor.rgb *= mix(0.84, 1.14, stripe) * (0.93 + 0.14 * grain);'
+          'diffuseColor.rgb *= uGrassTint * mix(0.84, 1.14, stripe) * (0.93 + 0.14 * grain);'
         ].join('\n');
       } else if (name === 'Mat_TrackRed') {
-        // 塑胶跑道细密颗粒质感 + 跑道微渐变
         snippet = [
           'float g1 = fract(sin(dot(floor(vFuyunWorldPos.xz * 14.0), vec2(12.9898, 78.233))) * 43758.5453);',
           'float g2 = sin(vFuyunWorldPos.x * 0.22) * sin(vFuyunWorldPos.z * 0.22);',
           'diffuseColor.rgb *= (0.91 + 0.16 * g1) * (0.97 + 0.04 * g2);'
         ].join('\n');
       } else if (name === 'Mat_TerracottaBrick' || name === 'Mat_TerracottaBrickDark') {
-        // 学院风红砖水平砌缝、错缝竖缝与自然窑变色差
         snippet = [
           'float rowIdx = floor(vFuyunWorldPos.y * 4.2);',
           'float rowF = fract(vFuyunWorldPos.y * 4.2);',
@@ -251,7 +263,6 @@
           'diffuseColor.rgb = mix(vec3(0.42, 0.37, 0.33) * 0.65, brickCol, mix(0.45, 1.0, mortar));'
         ].join('\n');
       } else if (name === 'Mat_PlazaGranite' || name === 'Mat_PlazaOchre' || name === 'Mat_SidewalkTile') {
-        // 广场石材拼缝与花岗岩斑点
         snippet = [
           'vec2 tileUv = fract(vFuyunWorldPos.xz * 0.85);',
           'float seam = smoothstep(0.0, 0.035, tileUv.x) * smoothstep(0.0, 0.035, tileUv.y);',
@@ -259,46 +270,59 @@
           'diffuseColor.rgb *= (0.90 + 0.16 * tileId) * mix(0.76, 1.0, seam);'
         ].join('\n');
       } else if (name === 'Mat_CampusGrass') {
-        // 校园自然草坪大尺度深浅光影肌理
         snippet = [
           'float w1 = sin(vFuyunWorldPos.x * 0.075) * cos(vFuyunWorldPos.z * 0.075);',
           'float w2 = sin((vFuyunWorldPos.x + vFuyunWorldPos.z) * 0.19);',
-          'diffuseColor.rgb *= (0.92 + 0.11 * w1 + 0.05 * w2);'
+          'diffuseColor.rgb *= uGrassTint * (0.92 + 0.11 * w1 + 0.05 * w2);'
         ].join('\n');
       } else if (name === 'Mat_Farmland') {
-        // 校外华北平原拼块农田与田埂层次
         snippet = [
           'vec2 fCell = floor(vFuyunWorldPos.xz * 0.015);',
           'vec2 fUv = fract(vFuyunWorldPos.xz * 0.015);',
           'float fTone = fract(sin(dot(fCell, vec2(12.9898, 78.233))) * 43758.5453);',
           'float ridge = smoothstep(0.0, 0.03, fUv.x) * smoothstep(0.0, 0.03, fUv.y);',
-          'vec3 cA = vec3(0.20, 0.27, 0.12);',
-          'vec3 cB = vec3(0.36, 0.31, 0.19);',
+          'vec3 cA = vec3(0.20, 0.27, 0.12) * uFarmTint;',
+          'vec3 cB = vec3(0.36, 0.31, 0.19) * uFarmTint;',
           'diffuseColor.rgb = mix(cA, cB, fTone) * mix(0.72, 1.0, ridge);'
         ].join('\n');
       } else if (name === 'Mat_Sandstone' || name === 'Mat_ConcreteLight') {
-        // 干挂砂岩/白混凝土板材拼缝
         snippet = [
           'float sy = fract(vFuyunWorldPos.y * 0.85);',
           'float sx = fract((vFuyunWorldPos.x + vFuyunWorldPos.z) * 0.52);',
           'float j = smoothstep(0.0, 0.025, sy) * smoothstep(0.0, 0.02, sx);',
           'diffuseColor.rgb *= mix(0.86, 1.0, j);'
         ].join('\n');
+      } else if (name === 'Mat_RedSign' || name === 'Mat_GoldSign' || name === 'Mat_ClockFace' || name === 'Mat_RedFlag') {
+        canAccumulateSnow = false;
       }
 
-      if (!snippet) return;
+      // 叠加雨天润湿变深 + 冬季/下雪天朝上屋顶与地面自然积雪效果！
+      var weatherSnippet = [
+        'diffuseColor.rgb *= (1.0 - uWetness * 0.24);',
+        canAccumulateSnow ? [
+          'float upMask = smoothstep(0.42, 0.82, vFuyunWorldNormal.y);',
+          'float snowNoise = 0.5 + 0.5 * sin(vFuyunWorldPos.x * 0.14 + cos(vFuyunWorldPos.z * 0.17)) * cos(vFuyunWorldPos.z * 0.11);',
+          'float snowAmt = clamp(upMask * (uSnowCover * 1.25 - (1.0 - snowNoise) * 0.32), 0.0, 0.94);',
+          'diffuseColor.rgb = mix(diffuseColor.rgb, vec3(0.92, 0.95, 0.99), snowAmt);'
+        ].join('\n') : ''
+      ].join('\n');
+
       enhancedMatSet[mat.uuid] = true;
       mat.onBeforeCompile = function (shader) {
-        shader.vertexShader = 'varying vec3 vFuyunWorldPos;\n' + shader.vertexShader.replace(
+        shader.uniforms.uSnowCover = envShaderUniforms.uSnowCover;
+        shader.uniforms.uWetness = envShaderUniforms.uWetness;
+        shader.uniforms.uGrassTint = envShaderUniforms.uGrassTint;
+        shader.uniforms.uFarmTint = envShaderUniforms.uFarmTint;
+        shader.vertexShader = 'varying vec3 vFuyunWorldPos;\nvarying vec3 vFuyunWorldNormal;\n' + shader.vertexShader.replace(
           '#include <worldpos_vertex>',
-          '#include <worldpos_vertex>\nvFuyunWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;'
+          '#include <worldpos_vertex>\nvFuyunWorldPos = (modelMatrix * vec4(transformed, 1.0)).xyz;\nvFuyunWorldNormal = normalize(mat3(modelMatrix) * objectNormal);'
         );
-        shader.fragmentShader = 'varying vec3 vFuyunWorldPos;\n' + shader.fragmentShader.replace(
+        shader.fragmentShader = 'uniform float uSnowCover;\nuniform float uWetness;\nuniform vec3 uGrassTint;\nuniform vec3 uFarmTint;\nvarying vec3 vFuyunWorldPos;\nvarying vec3 vFuyunWorldNormal;\n' + shader.fragmentShader.replace(
           '#include <color_fragment>',
-          '#include <color_fragment>\n' + snippet
+          '#include <color_fragment>\n' + snippet + '\n' + weatherSnippet
         );
       };
-      mat.customProgramCacheKey = function () { return 'fuyun_detail_' + name; };
+      mat.customProgramCacheKey = function () { return 'fuyun_season_' + name; };
       mat.needsUpdate = true;
     }
 
@@ -428,8 +452,25 @@
                     m.transparent = false;
                     m.depthWrite = true;
                     m.needsUpdate = true;
+                    if (!m.userData.__fuyunTrackedFoliage) {
+                      m.userData.__fuyunTrackedFoliage = true;
+                      var fKind = 'deciduous';
+                      if (m.name.indexOf('Willow') !== -1) fKind = 'willow';
+                      else if (m.name.indexOf('Boxwood') !== -1) fKind = 'boxwood';
+                      else if (m.name.indexOf('RoseFoliage') !== -1) fKind = 'rose_foliage';
+                      else if (m.name.indexOf('Rose') !== -1) fKind = 'rose_bloom';
+                      foliageCardMats.push({ mat: m, kind: fKind });
+                    }
                   } else {
                     applyWorldSpaceDetailShader(m);
+                    if (
+                      (m.name === 'Mat_Asphalt' || m.name === 'Mat_PlazaGranite' || m.name === 'Mat_PlazaOchre' ||
+                       m.name === 'Mat_SidewalkTile' || m.name === 'Mat_TrackRed' || m.name === 'Mat_WhiteGranite') &&
+                      !m.userData.__fuyunTrackedWet
+                    ) {
+                      m.userData.__fuyunTrackedWet = true;
+                      wetSurfaceMats.push({ mat: m, baseRough: m.roughness, baseEnv: m.envMapIntensity || 1.0 });
+                    }
                   }
                   if (m.name.indexOf('Leaf') !== -1 || m.name.indexOf('Rose') !== -1 || m.name.indexOf('Flag') !== -1) {
                     m.side = THREE.DoubleSide;
@@ -511,6 +552,7 @@
             });
             var realisticWaters = createRealisticWaterBodies();
             var animatedFountains = createAnimatedFountains();
+            var weatherSystem = createWeatherSystem();
             finishStartupWithCampus({
               root: bRoot,
               buildingsMeta: buildBlenderMetaList(),
@@ -521,11 +563,13 @@
                 lampBulbMat: { emissiveIntensity: 0.15 },
                 streetLightPoints: [],
                 waters: realisticWaters,
-                fountains: animatedFountains
+                fountains: animatedFountains,
+                weather: weatherSystem
               },
               update: function (elapsed, dt) {
                 if (realisticWaters) realisticWaters.update(elapsed, dt);
                 if (animatedFountains) animatedFountains.update(elapsed, dt);
+                if (weatherSystem) weatherSystem.update(elapsed, dt);
               }
             });
           },
@@ -690,8 +734,9 @@
 
       return {
         group: waterGroup,
-        syncLighting: function (timeKey, sunPosVec, sunHex) {
+        syncLighting: function (timeKey, sunPosVec, sunHex, seasonKey, weatherKey) {
           var dir = sunPosVec.clone().normalize();
+          var distMul = (weatherKey === 'rain') ? 1.75 : (seasonKey === 'winter' ? 0.65 : 1.0);
           for (var k = 0; k < list.length; k++) {
             var item = list[k];
             var u = item.mesh.material.uniforms;
@@ -700,7 +745,10 @@
             var wHex = item.dayColor;
             if (timeKey === 'sunset') wHex = item.sunsetColor;
             else if (timeKey === 'night') wHex = item.nightColor;
+            else if (seasonKey === 'winter') wHex = 0x163242;
+            else if (weatherKey === 'rain') wHex = 0x0b222c;
             u['waterColor'].value.setHex(wHex);
+            u['distortionScale'].value = (k === 0 ? 2.35 : (k === 1 ? 1.45 : 1.15)) * distMul;
           }
         },
         update: function (elapsed, dt) {
@@ -955,6 +1003,247 @@
       };
     }
 
+    // 5c. 动态天气 & 四季飘落粒子系统（3D 漫天飞雪 / 斜织大雨 + 湖面雨点涟漪 / 春季粉花瓣 / 秋季金黄落叶）
+    function createWeatherSystem() {
+      var group = new THREE.Group();
+      group.name = 'Fuyun_Weather_System';
+
+      function makeSoftParticleTex(innerCol, midCol, outerCol) {
+        var c = document.createElement('canvas');
+        c.width = 64;
+        c.height = 64;
+        var ctx = c.getContext('2d');
+        var g = ctx.createRadialGradient(32, 32, 2, 32, 32, 30);
+        g.addColorStop(0.0, innerCol);
+        g.addColorStop(0.45, midCol);
+        g.addColorStop(1.0, outerCol);
+        ctx.fillStyle = g;
+        ctx.fillRect(0, 0, 64, 64);
+        var t = new THREE.CanvasTexture(c);
+        t.encoding = THREE.sRGBEncoding;
+        return t;
+      }
+
+      var AREA_XZ = 170;
+      var AREA_Y = 62;
+
+      // 1) 实时 3D 下雨（3,400 条斜织雨丝，始终环绕视角/小人所在区域）
+      var rainCount = 3400;
+      var rainPos = new Float32Array(rainCount * 6);
+      var rainBase = new Float32Array(rainCount * 3);
+      var rainSpd = new Float32Array(rainCount);
+      for (var i = 0; i < rainCount; i++) {
+        rainBase[i * 3]     = (Math.random() - 0.5) * AREA_XZ;
+        rainBase[i * 3 + 1] = Math.random() * AREA_Y;
+        rainBase[i * 3 + 2] = (Math.random() - 0.5) * AREA_XZ;
+        rainSpd[i] = 36 + Math.random() * 18;
+      }
+      var rainGeo = new THREE.BufferGeometry();
+      rainGeo.setAttribute('position', new THREE.BufferAttribute(rainPos, 3));
+      var rainMat = new THREE.LineBasicMaterial({
+        color: 0xd6ecff,
+        transparent: true,
+        opacity: 0.55,
+        depthWrite: false
+      });
+      var rainLines = new THREE.LineSegments(rainGeo, rainMat);
+      rainLines.frustumCulled = false;
+      rainLines.visible = false;
+      group.add(rainLines);
+
+      // 雨滴击打水面/地面的动态扩散涟漪环
+      var splashCount = 44;
+      var splashes = [];
+      var splashGeo = new THREE.RingGeometry(0.18, 0.28, 20);
+      splashGeo.rotateX(-Math.PI / 2);
+      for (var sp = 0; sp < splashCount; sp++) {
+        var spMat = new THREE.MeshBasicMaterial({
+          color: 0xd8f0ff,
+          transparent: true,
+          opacity: 0.0,
+          side: THREE.DoubleSide,
+          depthWrite: false
+        });
+        var spMesh = new THREE.Mesh(splashGeo, spMat);
+        spMesh.visible = false;
+        group.add(spMesh);
+        splashes.push({
+          mesh: spMesh,
+          mat: spMat,
+          age: Math.random(),
+          life: 0.45 + Math.random() * 0.45,
+          ox: (Math.random() - 0.5) * 80,
+          oz: (Math.random() - 0.5) * 80
+        });
+      }
+
+      // 2) 实时 3D 漫天飞雪（3,400 片轻盈旋转飘落的雪花）
+      var snowCount = 3400;
+      var snowPos = new Float32Array(snowCount * 3);
+      var snowBase = new Float32Array(snowCount * 3);
+      var snowSpd = new Float32Array(snowCount);
+      var snowPhase = new Float32Array(snowCount);
+      for (var s = 0; s < snowCount; s++) {
+        snowBase[s * 3]     = (Math.random() - 0.5) * AREA_XZ;
+        snowBase[s * 3 + 1] = Math.random() * AREA_Y;
+        snowBase[s * 3 + 2] = (Math.random() - 0.5) * AREA_XZ;
+        snowSpd[s] = 2.4 + Math.random() * 2.6;
+        snowPhase[s] = Math.random() * Math.PI * 2;
+      }
+      var snowGeo = new THREE.BufferGeometry();
+      snowGeo.setAttribute('position', new THREE.BufferAttribute(snowPos, 3));
+      var snowMat = new THREE.PointsMaterial({
+        color: 0xffffff,
+        map: makeSoftParticleTex('rgba(255,255,255,1)', 'rgba(238,247,255,0.85)', 'rgba(230,244,255,0)'),
+        size: 0.68,
+        transparent: true,
+        opacity: 0.92,
+        depthWrite: false,
+        sizeAttenuation: true
+      });
+      var snowPoints = new THREE.Points(snowGeo, snowMat);
+      snowPoints.frustumCulled = false;
+      snowPoints.visible = false;
+      group.add(snowPoints);
+
+      // 3) 四季氛围飘落粒子（春季粉蔷薇花瓣 / 秋季金黄法桐落叶）
+      var ambientCount = 720;
+      var ambPos = new Float32Array(ambientCount * 3);
+      var ambBase = new Float32Array(ambientCount * 3);
+      var ambSpd = new Float32Array(ambientCount);
+      var ambPhase = new Float32Array(ambientCount);
+      for (var a = 0; a < ambientCount; a++) {
+        ambBase[a * 3]     = (Math.random() - 0.5) * 140;
+        ambBase[a * 3 + 1] = Math.random() * 34;
+        ambBase[a * 3 + 2] = (Math.random() - 0.5) * 140;
+        ambSpd[a] = 1.1 + Math.random() * 1.4;
+        ambPhase[a] = Math.random() * Math.PI * 2;
+      }
+      var ambGeo = new THREE.BufferGeometry();
+      ambGeo.setAttribute('position', new THREE.BufferAttribute(ambPos, 3));
+      var ambMat = new THREE.PointsMaterial({
+        color: 0xff8bb4,
+        map: makeSoftParticleTex('rgba(255,255,255,1)', 'rgba(255,235,240,0.88)', 'rgba(255,220,230,0)'),
+        size: 0.58,
+        transparent: true,
+        opacity: 0.88,
+        depthWrite: false,
+        sizeAttenuation: true
+      });
+      var ambPoints = new THREE.Points(ambGeo, ambMat);
+      ambPoints.frustumCulled = false;
+      ambPoints.visible = false;
+      group.add(ambPoints);
+
+      scene.add(group);
+
+      var modeWeather = 'clear';
+      var modeSeason = 'summer';
+
+      function wrapOffset(val, halfSpan) {
+        var span = halfSpan * 2;
+        var r = ((val + halfSpan) % span + span) % span;
+        return r - halfSpan;
+      }
+
+      return {
+        setState: function (seasonKey, weatherKey) {
+          modeSeason = seasonKey;
+          modeWeather = weatherKey;
+          rainLines.visible = (weatherKey === 'rain');
+          snowPoints.visible = (weatherKey === 'snow');
+          for (var j = 0; j < splashes.length; j++) {
+            splashes[j].mesh.visible = (weatherKey === 'rain');
+          }
+          if (weatherKey === 'clear' && (seasonKey === 'spring' || seasonKey === 'autumn')) {
+            ambPoints.visible = true;
+            ambMat.color.setHex(seasonKey === 'spring' ? 0xff7eb3 : 0xf2a029);
+            ambMat.size = (seasonKey === 'spring') ? 0.55 : 0.72;
+          } else {
+            ambPoints.visible = false;
+          }
+        },
+        update: function (elapsed, dt) {
+          var step = Math.min(dt || 0.016, 0.05);
+          // 围绕当前小人或镜头中心动态生成天气粒子，确保无论飞到 500 亩哪里都身临其境！
+          var cx = walkState.active ? walkState.pos.x : controls.target.x;
+          var cz = walkState.active ? walkState.pos.z : controls.target.z;
+          var cyBase = Math.max(0.2, walkState.active ? walkState.pos.y : Math.min(camera.position.y * 0.45, 30));
+          var halfXZ = AREA_XZ * 0.5;
+
+          if (modeWeather === 'rain') {
+            var windX = -5.8;
+            var windZ = 1.6;
+            for (var i = 0; i < rainCount; i++) {
+              rainBase[i * 3]     += windX * step;
+              rainBase[i * 3 + 1] -= rainSpd[i] * step;
+              rainBase[i * 3 + 2] += windZ * step;
+              if (rainBase[i * 3 + 1] < 0) rainBase[i * 3 + 1] += AREA_Y;
+
+              var wx = cx + wrapOffset(rainBase[i * 3] - cx, halfXZ);
+              var wy = cyBase + rainBase[i * 3 + 1];
+              var wz = cz + wrapOffset(rainBase[i * 3 + 2] - cz, halfXZ);
+
+              var i6 = i * 6;
+              rainPos[i6]     = wx;
+              rainPos[i6 + 1] = wy;
+              rainPos[i6 + 2] = wz;
+              rainPos[i6 + 3] = wx + windX * 0.032;
+              rainPos[i6 + 4] = wy - rainSpd[i] * 0.032;
+              rainPos[i6 + 5] = wz + windZ * 0.032;
+            }
+            rainGeo.attributes.position.needsUpdate = true;
+
+            for (var sp = 0; sp < splashes.length; sp++) {
+              var sObj = splashes[sp];
+              sObj.age += step;
+              if (sObj.age >= sObj.life) {
+                sObj.age = 0;
+                sObj.ox = cx + (Math.random() - 0.5) * 90;
+                sObj.oz = cz + (Math.random() - 0.5) * 90;
+                sObj.mesh.position.set(sObj.ox, 0.28, sObj.oz);
+              }
+              var u = sObj.age / sObj.life;
+              var sc = 0.5 + u * 3.8;
+              sObj.mesh.scale.set(sc, 1, sc);
+              sObj.mat.opacity = (1.0 - u) * 0.52;
+            }
+          }
+
+          if (modeWeather === 'snow') {
+            for (var s = 0; s < snowCount; s++) {
+              var ph = snowPhase[s];
+              snowBase[s * 3]     += (Math.sin(elapsed * 0.9 + ph) * 1.6 - 1.1) * step;
+              snowBase[s * 3 + 1] -= snowSpd[s] * step;
+              snowBase[s * 3 + 2] += Math.cos(elapsed * 0.75 + ph) * 1.4 * step;
+              if (snowBase[s * 3 + 1] < 0) snowBase[s * 3 + 1] += AREA_Y;
+
+              snowPos[s * 3]     = cx + wrapOffset(snowBase[s * 3] - cx, halfXZ);
+              snowPos[s * 3 + 1] = cyBase + snowBase[s * 3 + 1];
+              snowPos[s * 3 + 2] = cz + wrapOffset(snowBase[s * 3 + 2] - cz, halfXZ);
+            }
+            snowGeo.attributes.position.needsUpdate = true;
+          }
+
+          if (ambPoints.visible) {
+            var aHalf = 70;
+            for (var a = 0; a < ambientCount; a++) {
+              var ap = ambPhase[a];
+              ambBase[a * 3]     += (Math.sin(elapsed * 1.1 + ap) * 2.2 + 1.2) * step;
+              ambBase[a * 3 + 1] -= ambSpd[a] * step;
+              ambBase[a * 3 + 2] += Math.cos(elapsed * 0.85 + ap) * 1.8 * step;
+              if (ambBase[a * 3 + 1] < 0) ambBase[a * 3 + 1] += 34;
+
+              ambPos[a * 3]     = cx + wrapOffset(ambBase[a * 3] - cx, aHalf);
+              ambPos[a * 3 + 1] = 0.4 + ambBase[a * 3 + 1];
+              ambPos[a * 3 + 2] = cz + wrapOffset(ambBase[a * 3 + 2] - cz, aHalf);
+            }
+            ambGeo.attributes.position.needsUpdate = true;
+          }
+        }
+      };
+    }
+
     // 6. 阻尼轨道控制器
     var controls;
     if (THREE.OrbitControls) {
@@ -1105,31 +1394,178 @@
       }
     };
 
-    function applyTimePreset(key) {
-      var p = TIME_PRESETS[key];
-      if (!p) return;
-      skyUniforms.topColor.value.setHex(p.topColor);
-      skyUniforms.bottomColor.value.setHex(p.bottomColor);
-      skyUniforms.sunDir.value.set(p.sunPos[0], p.sunPos[1], p.sunPos[2]).normalize();
-      skyUniforms.sunGlowColor.value.setHex(p.sunColor);
-      skyUniforms.sunGlowStrength.value = (key === 'night') ? 0.14 : (key === 'sunset' ? 0.85 : 0.55);
-      if (cloudLayer && cloudLayer.mat) {
-        cloudLayer.mat.color.setHex(key === 'sunset' ? 0xffd0a8 : (key === 'night' ? 0x26395a : 0xffffff));
-        cloudLayer.mat.opacity = (key === 'night') ? 0.25 : 0.72;
-      }
-      setSkyEnvironment(key, p.envTop, p.envHor, p.envGnd);
+    var currentTimeKey = 'noon';
+    var currentSeasonKey = 'summer';
+    var currentWeatherKey = 'clear';
 
-      scene.fog.color.setHex(p.fogColor);
-      scene.fog.density = p.fogDensity;
+    var SEASON_PROFILES = {
+      spring: {
+        grassTint: [1.08, 1.16, 0.90],
+        farmTint: [1.06, 1.12, 0.92],
+        deciduous: 0xd8f5b2,
+        willow: 0xdff8a8,
+        boxwood: 0xd0f0b4,
+        roseFoliage: 0xd6f4b8,
+        roseBloom: 0xffd2e0,
+        snowBase: 0.0,
+        sunTint: 0xfff8ee,
+        skyShiftTop: 0x247be0,
+        skyShiftBot: 0xe2f2ff
+      },
+      summer: {
+        grassTint: [1.0, 1.0, 1.0],
+        farmTint: [1.0, 1.0, 1.0],
+        deciduous: 0xffffff,
+        willow: 0xffffff,
+        boxwood: 0xffffff,
+        roseFoliage: 0xffffff,
+        roseBloom: 0xffffff,
+        snowBase: 0.0,
+        sunTint: 0xfff8ec,
+        skyShiftTop: 0x1b6ed6,
+        skyShiftBot: 0xd6ecff
+      },
+      autumn: {
+        grassTint: [1.22, 0.94, 0.56],
+        farmTint: [1.28, 1.02, 0.62],
+        deciduous: 0xffa834,
+        willow: 0xebd048,
+        boxwood: 0xaab868,
+        roseFoliage: 0xc2aa58,
+        roseBloom: 0xc87a6e,
+        snowBase: 0.0,
+        sunTint: 0xffe0b2,
+        skyShiftTop: 0x2762b0,
+        skyShiftBot: 0xf4dec2
+      },
+      winter: {
+        grassTint: [0.82, 0.86, 0.80],
+        farmTint: [0.85, 0.88, 0.92],
+        deciduous: 0xcfdce8,
+        willow: 0xc4d4e0,
+        boxwood: 0x9ab4b8,
+        roseFoliage: 0xaabac2,
+        roseBloom: 0xdce4ee,
+        snowBase: 0.88,
+        sunTint: 0xeaf4ff,
+        skyShiftTop: 0x4c6b94,
+        skyShiftBot: 0xdbe6f2
+      }
+    };
+
+    function applyEnvironmentState() {
+      var p = TIME_PRESETS[currentTimeKey] || TIME_PRESETS.noon;
+      var s = SEASON_PROFILES[currentSeasonKey] || SEASON_PROFILES.summer;
+      var isRain = (currentWeatherKey === 'rain');
+      var isSnow = (currentWeatherKey === 'snow');
+
+      // 1. 组合时段 + 四季 + 天气的天空、雾气与太阳光照
+      var topCol = new THREE.Color(p.topColor);
+      var botCol = new THREE.Color(p.bottomColor);
+      var fogCol = new THREE.Color(p.fogColor);
+      var sunCol = new THREE.Color(p.sunColor);
+
+      if (currentTimeKey === 'noon') {
+        topCol.setHex(s.skyShiftTop);
+        botCol.setHex(s.skyShiftBot);
+        sunCol.setHex(s.sunTint);
+      } else if (currentSeasonKey === 'winter' && currentTimeKey !== 'night') {
+        topCol.lerp(new THREE.Color(0x637d9e), 0.35);
+        botCol.lerp(new THREE.Color(0xdbe6f2), 0.45);
+      } else if (currentSeasonKey === 'autumn' && currentTimeKey !== 'night') {
+        botCol.lerp(new THREE.Color(0xf6d8b4), 0.28);
+      }
+
+      var fogDensity = p.fogDensity;
+      var sunIntensity = p.sunIntensity;
+      var hemiIntensity = p.hemiIntensity;
+      var exposure = p.exposure;
+
+      if (isRain) {
+        topCol.lerp(new THREE.Color(currentTimeKey === 'night' ? 0x0a1322 : 0x3b4d63), 0.72);
+        botCol.lerp(new THREE.Color(currentTimeKey === 'night' ? 0x152236 : 0x7c8ea0), 0.72);
+        fogCol.lerp(new THREE.Color(currentTimeKey === 'night' ? 0x101c2d : 0x6f8193), 0.75);
+        fogDensity = p.fogDensity * 2.15;
+        sunIntensity *= 0.42;
+        hemiIntensity *= 0.92;
+        exposure *= 0.94;
+      } else if (isSnow) {
+        topCol.lerp(new THREE.Color(currentTimeKey === 'night' ? 0x142238 : 0x7c93ad), 0.58);
+        botCol.lerp(new THREE.Color(currentTimeKey === 'night' ? 0x223650 : 0xdce6f2), 0.65);
+        fogCol.lerp(new THREE.Color(currentTimeKey === 'night' ? 0x1c2c42 : 0xd4e0ee), 0.70);
+        fogDensity = p.fogDensity * 2.05;
+        sunIntensity *= 0.68;
+        hemiIntensity *= 1.12;
+        exposure *= 1.02;
+      }
+
+      skyUniforms.topColor.value.copy(topCol);
+      skyUniforms.bottomColor.value.copy(botCol);
+      skyUniforms.sunDir.value.set(p.sunPos[0], p.sunPos[1], p.sunPos[2]).normalize();
+      skyUniforms.sunGlowColor.value.copy(sunCol);
+      skyUniforms.sunGlowStrength.value = (isRain || isSnow || currentTimeKey === 'night') ? 0.14 : (currentTimeKey === 'sunset' ? 0.85 : 0.55);
+
+      if (cloudLayer && cloudLayer.mat) {
+        if (isRain) {
+          cloudLayer.mat.color.setHex(currentTimeKey === 'night' ? 0x1e2c42 : 0x7d8c9d);
+          cloudLayer.mat.opacity = 0.92;
+        } else if (isSnow) {
+          cloudLayer.mat.color.setHex(currentTimeKey === 'night' ? 0x3b4f6e : 0xe4edf7);
+          cloudLayer.mat.opacity = 0.86;
+        } else {
+          cloudLayer.mat.color.setHex(currentTimeKey === 'sunset' ? 0xffd0a8 : (currentTimeKey === 'night' ? 0x26395a : 0xffffff));
+          cloudLayer.mat.opacity = (currentTimeKey === 'night') ? 0.25 : 0.72;
+        }
+      }
+
+      var envKey = currentTimeKey + '_' + currentSeasonKey + '_' + currentWeatherKey;
+      setSkyEnvironment(envKey, '#' + topCol.getHexString(), '#' + botCol.getHexString(), p.envGnd);
+
+      scene.fog.color.copy(fogCol);
+      scene.fog.density = fogDensity;
 
       sunLight.position.set(p.sunPos[0], p.sunPos[1], p.sunPos[2]);
-      sunLight.color.setHex(p.sunColor);
-      sunLight.intensity = p.sunIntensity;
+      sunLight.color.copy(sunCol);
+      sunLight.intensity = sunIntensity;
 
-      hemiLight.color.setHex(p.hemiSky);
-      hemiLight.groundColor.setHex(p.hemiGround);
-      hemiLight.intensity = p.hemiIntensity;
-      renderer.toneMappingExposure = p.exposure;
+      hemiLight.color.setHex(isSnow ? 0xe4effc : p.hemiSky);
+      hemiLight.groundColor.setHex(currentSeasonKey === 'winter' ? 0xb4c2d0 : p.hemiGround);
+      hemiLight.intensity = hemiIntensity;
+      renderer.toneMappingExposure = exposure;
+
+      // 2. 更新四季草坪/屋顶积雪/雨天湿润反光着色器参数
+      envShaderUniforms.uGrassTint.value.setRGB(s.grassTint[0], s.grassTint[1], s.grassTint[2]);
+      envShaderUniforms.uFarmTint.value.setRGB(s.farmTint[0], s.farmTint[1], s.farmTint[2]);
+      envShaderUniforms.uSnowCover.value = isSnow ? Math.max(s.snowBase, 0.58) : s.snowBase;
+      envShaderUniforms.uWetness.value = isRain ? 0.82 : 0.0;
+
+      // 3. 更新全校树叶、垂柳、冬青、蔷薇花墙四季色彩（秋季金黄浓郁、冬季挂霜覆雪、春季嫩绿繁花！）
+      for (var fi = 0; fi < foliageCardMats.length; fi++) {
+        var fItem = foliageCardMats[fi];
+        var hex = s.deciduous;
+        if (fItem.kind === 'willow') hex = s.willow;
+        else if (fItem.kind === 'boxwood') hex = s.boxwood;
+        else if (fItem.kind === 'rose_foliage') hex = s.roseFoliage;
+        else if (fItem.kind === 'rose_bloom') hex = s.roseBloom;
+        fItem.mat.color.setHex(hex);
+        if (currentSeasonKey === 'autumn' && (fItem.kind === 'deciduous' || fItem.kind === 'willow')) {
+          fItem.mat.emissive.setHex(fItem.kind === 'deciduous' ? 0x7c3e04 : 0x755808);
+          fItem.mat.emissiveIntensity = (currentTimeKey === 'night') ? 0.08 : 0.34;
+        } else if (currentSeasonKey === 'winter' || isSnow) {
+          fItem.mat.emissive.setHex(0x88a4be);
+          fItem.mat.emissiveIntensity = (currentSeasonKey === 'winter' ? 0.28 : 0.14) * (currentTimeKey === 'night' ? 0.35 : 1.0);
+        } else {
+          fItem.mat.emissive.setHex(0x000000);
+          fItem.mat.emissiveIntensity = 0.0;
+        }
+      }
+
+      // 4. 下雨时路面与石材广场呈现逼真雨后湿润镜面反光
+      for (var wi = 0; wi < wetSurfaceMats.length; wi++) {
+        var wItem = wetSurfaceMats[wi];
+        wItem.mat.roughness = isRain ? Math.max(0.14, wItem.baseRough * 0.32) : wItem.baseRough;
+        wItem.mat.envMapIntensity = isRain ? 1.85 : wItem.baseEnv;
+      }
 
       var nf = p.nightFactor;
       if (campus && campus.animatables) {
@@ -1144,11 +1580,19 @@
         gm.emissiveIntensity = nf * 0.72;
       });
       if (campus && campus.animatables && campus.animatables.waters) {
-        campus.animatables.waters.syncLighting(key, sunLight.position, p.sunColor);
+        campus.animatables.waters.syncLighting(currentTimeKey, sunLight.position, sunCol.getHex(), currentSeasonKey, currentWeatherKey);
       }
       if (campus && campus.animatables && campus.animatables.fountains) {
         campus.animatables.fountains.setNightTint(nf);
       }
+      if (campus && campus.animatables && campus.animatables.weather) {
+        campus.animatables.weather.setState(currentSeasonKey, currentWeatherKey);
+      }
+    }
+
+    function applyTimePreset(key) {
+      currentTimeKey = key;
+      applyEnvironmentState();
     }
 
     // 9. 3D 浮动建筑标签（由 finishStartupWithCampus 异步填充）
@@ -1829,6 +2273,55 @@
         timeBtns.forEach(function (b) { b.classList.remove('active'); });
         btn.classList.add('active');
         applyTimePreset(tk);
+      });
+    });
+
+    var seasonBtns = document.querySelectorAll('#season-controls .tool-btn');
+    var weatherBtns = document.querySelectorAll('#weather-controls .tool-btn');
+
+    function syncWeatherButtons() {
+      weatherBtns.forEach(function (b) {
+        b.classList.toggle('active', b.getAttribute('data-weather') === currentWeatherKey);
+      });
+    }
+
+    seasonBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var sk = btn.getAttribute('data-season');
+        currentSeasonKey = sk;
+        seasonBtns.forEach(function (b) { b.classList.remove('active'); });
+        btn.classList.add('active');
+        // 切到冬季时自动开启漫天飞雪（用户仍可点“☀️ 晴”切雪后初霁！）
+        if (sk === 'winter' && currentWeatherKey === 'clear') {
+          currentWeatherKey = 'snow';
+          syncWeatherButtons();
+        } else if (sk !== 'winter' && currentWeatherKey === 'snow') {
+          currentWeatherKey = 'clear';
+          syncWeatherButtons();
+        }
+        applyEnvironmentState();
+        var sMsg = {
+          spring: '🌸 已切换至春季：嫩绿枝叶 + 满墙粉红蔷薇花瓣随风飘落',
+          summer: '🌿 已切换至夏季：浓绿林荫 + 碧波人工湖与清凉喷泉',
+          autumn: '🍂 已切换至秋季：满校金黄法桐与垂柳 + 漫天秋叶纷飞',
+          winter: '⛄ 已切换至冬季：红砖白雪屋顶与银装素裹的滏运校园！'
+        };
+        showToast(sMsg[sk] || '', 3000);
+      });
+    });
+
+    weatherBtns.forEach(function (btn) {
+      btn.addEventListener('click', function () {
+        var wk = btn.getAttribute('data-weather');
+        currentWeatherKey = wk;
+        syncWeatherButtons();
+        applyEnvironmentState();
+        var wMsg = {
+          clear: '☀️ 已切换为晴朗天气',
+          rain: '🌧️ 已开启下雨效果：斜织雨丝 + 湖面雨点涟漪 + 雨后湿润反光地面！',
+          snow: '❄️ 已开启下雪效果：漫天 3D 飞雪 + 屋顶与地面渐起白雪！'
+        };
+        showToast(wMsg[wk] || '', 3200);
       });
     });
 

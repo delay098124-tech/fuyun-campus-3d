@@ -1,0 +1,229 @@
+﻿<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>河北滏运中学 3D 数字校园建模 — 冀州滏运中学</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <!-- 3D WebGL 渲染容器 -->
+  <div id="canvas-container"></div>
+
+  <!-- 3D 浮动建筑标签层 -->
+  <div id="labels-layer"></div>
+
+  <!-- 加载遮罩 -->
+  <div id="loading-screen">
+    <div class="loading-card">
+      <div class="loading-emblem">滏</div>
+      <h1>河北滏运中学 · 3D 数字校园</h1>
+      <p id="loading-status">正在加载 Three.js 3D 渲染引擎...</p>
+      <div class="progress-track">
+        <div id="loading-bar" class="progress-fill"></div>
+      </div>
+      <p class="loading-sub">清华大学建筑设计院规划风格 · 衡水湖畔 500 亩生态红砖校园</p>
+    </div>
+  </div>
+
+  <!-- 顶部标题与工具栏 -->
+  <header class="hud-top">
+    <div class="brand-panel glass">
+      <div class="brand-badge">3D</div>
+      <div class="brand-text">
+        <div class="brand-title">河北滏运中学 <span class="brand-sub">（冀州滏运中学）</span></div>
+        <div class="brand-meta">衡水湖畔 · 红砖学院风数字孪生校园建模</div>
+      </div>
+    </div>
+
+    <div class="toolbar glass">
+      <!-- 时段光照切换 -->
+      <div class="btn-group" id="time-controls" title="切换校园光照时段">
+        <button class="tool-btn" data-time="morning">🌅 清晨</button>
+        <button class="tool-btn active" data-time="noon">☀️ 晴日</button>
+        <button class="tool-btn" data-time="sunset">🌇 黄昏</button>
+        <button class="tool-btn" data-time="night">🌙 夜景</button>
+      </div>
+      <div class="divider"></div>
+      <!-- 四季切换 -->
+      <div class="btn-group" id="season-controls" title="切换春夏秋冬四季校园景观">
+        <button class="tool-btn" data-season="spring">🌸 春</button>
+        <button class="tool-btn active" data-season="summer">🌿 夏</button>
+        <button class="tool-btn" data-season="autumn">🍂 秋</button>
+        <button class="tool-btn" data-season="winter">⛄ 冬</button>
+      </div>
+      <div class="divider"></div>
+      <!-- 动态天气切换 -->
+      <div class="btn-group" id="weather-controls" title="切换晴天 / 下雨 / 下雪动态天气">
+        <button class="tool-btn active" data-weather="clear">☀️ 晴</button>
+        <button class="tool-btn" data-weather="rain">🌧️ 下雨</button>
+        <button class="tool-btn" data-weather="snow">❄️ 下雪</button>
+      </div>
+      <div class="divider"></div>
+      <!-- 交互功能 -->
+      <button class="tool-btn accent" id="btn-walk-mode" title="切换小人自由走动模式（WASD行走 / Shift跑步 / 空格跳跃 / V切换第一/第三人称）">🚶 小人走动</button>
+      <button class="tool-btn active" id="btn-labels" title="显示/隐藏建筑标签">🏷️ 标签</button>
+      <button class="tool-btn" id="btn-autorotate" title="自动环绕校园">🔄 环绕</button>
+      <button class="tool-btn" id="btn-help" title="操作指南">⌨️ 漫游</button>
+      <a class="tool-btn" href="../gallery.html" title="查看 Blender Cycles 光追实景画廊" style="text-decoration:none;">📸 光追图库</a>
+      <div class="divider"></div>
+      <!-- 导出 3D 模型 -->
+      <button class="tool-btn" id="btn-export-glb" title="导出标准 GLB 3D模型（可导入 Blender / C4D / Unity / SketchUp）">📦 导出 GLB</button>
+      <button class="tool-btn" id="btn-export-obj" title="导出 OBJ 3D网格模型">📐 导出 OBJ</button>
+    </div>
+  </header>
+
+  <!-- 右侧建筑详情面板（点击建筑时展开） -->
+  <aside id="info-panel" class="info-panel glass hidden">
+    <button id="btn-close-info" class="close-btn" title="关闭">✕</button>
+    <div class="info-tag" id="info-category">核心建筑</div>
+    <h2 id="info-title">冀州滏运中学</h2>
+    <p id="info-desc" class="info-desc"></p>
+    <div id="info-specs" class="info-specs"></div>
+    <div class="info-actions">
+      <button id="btn-focus-selected" class="action-btn primary">🎯 聚焦此建筑</button>
+    </div>
+  </aside>
+
+  <!-- 漫游快捷键提示浮层 -->
+  <div id="help-modal" class="help-modal glass hidden">
+    <div class="help-header">
+      <span>操作与漫游指南</span>
+      <button id="btn-close-help" class="close-btn">✕</button>
+    </div>
+    <ul class="help-list">
+      <li><strong>鼠标左键拖拽</strong>：360° 自由旋转观察视角</li>
+      <li><strong>鼠标右键拖拽</strong>：平移画布（浏览校园各区域）</li>
+      <li><strong>鼠标滚轮</strong>：无级缩放（可拉近欣赏建筑立面细节）</li>
+      <li><strong>点击任意建筑</strong>：高亮显示并查看该建筑介绍</li>
+      <li><strong>🚶 小人走动模式</strong>：点击顶部“小人走动”进入校园地面漫步（<strong>W/A/S/D</strong> 行走 · <strong>Shift</strong> 跑步 · <strong>空格</strong> 跳跃 · <strong>V</strong> 切换第一/第三人称 · <strong>ESC</strong> 退出）</li>
+      <li><strong>W / A / S / D（航拍模式）</strong>：前后左右自由漫游飞行</li>
+      <li><strong>Q / E 或 空格 / Shift</strong>：升高或降低视角高度</li>
+      <li><strong>导出 GLB / OBJ</strong>：一键下载完整 3D 模型文件，可直接导入 Blender、SketchUp、Cinema 4D、Unity 等软件进行二次编辑或渲染</li>
+    </ul>
+  </div>
+
+  <!-- 小人自由走动控制 HUD（仅在走动模式显示） -->
+  <div id="walk-hud" class="walk-hud glass hidden">
+    <span class="walk-badge" id="walk-view-badge">🚶 第三人称漫步</span>
+    <span class="walk-keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 行走 · <kbd>Shift</kbd> 跑步 · <kbd>空格</kbd> 跳跃 · <kbd>V</kbd> 切换视角 · 可登看台/拱桥/大台阶</span>
+    <button class="walk-mini-btn" id="btn-walk-grandstand" title="瞬移到东操场看台台阶前，直接登看台">🏟️ 登看台</button>
+    <button class="walk-mini-btn" id="btn-walk-pov" title="切换第一/第三人称视角 (V)">👁️ 切换视角</button>
+    <button class="walk-mini-btn danger" id="btn-walk-exit" title="退出走动模式 (ESC)">✕ 退出</button>
+  </div>
+
+  <!-- 手机/触屏端方向键（仅触屏小屏且处于漫步模式时显示） -->
+  <div id="touch-walk-pad" class="touch-walk-pad hidden">
+    <button class="touch-key up" data-key="KeyW">▲</button>
+    <div class="touch-row">
+      <button class="touch-key" data-key="KeyA">◀</button>
+      <button class="touch-key" data-key="Space">跳</button>
+      <button class="touch-key" data-key="KeyD">▶</button>
+    </div>
+    <button class="touch-key down" data-key="KeyS">▼</button>
+  </div>
+
+  <!-- 底部景点机位切换栏（还原实景照片视角） -->
+  <nav class="hud-bottom">
+    <div class="camera-dock glass" id="camera-presets">
+      <button class="cam-btn active" data-preset="overview">🚁 航拍全景</button>
+      <button class="cam-btn" data-preset="gate">🏛️ 正南校门</button>
+      <button class="cam-btn" data-preset="bridge">🌉 拱桥与知新楼</button>
+      <button class="cam-btn" data-preset="landmark">⛲ 标志雕塑与钟楼</button>
+      <button class="cam-btn" data-preset="lake">🏞️ 钟楼人工湖</button>
+      <button class="cam-btn" data-preset="boguan">🏫 博观楼</button>
+      <button class="cam-btn" data-preset="cafeteria">🍽️ 餐厅</button>
+      <button class="cam-btn" data-preset="gym">🏟️ 阳光体育馆</button>
+      <button class="cam-btn" data-preset="flowers">🌹 校园花道</button>
+      <button class="cam-btn" data-preset="stadium">🏃 标准操场</button>
+    </div>
+  </nav>
+
+  <!-- 导出提示 Toast -->
+  <div id="toast" class="toast hidden"></div>
+
+  <!-- 全本地优先加载器（国内零外网 CDN 依赖，微信/手机秒开！） -->
+  <script>
+    (function () {
+      var statusEl = document.getElementById('loading-status');
+      var barEl = document.getElementById('loading-bar');
+
+      function setProgress(pct, text) {
+        if (barEl) barEl.style.width = pct + '%';
+        if (statusEl && text) statusEl.textContent = text;
+      }
+
+      var FALLBACK_CDNS = [
+        'https://registry.npmmirror.com/three/0.145.0/files',
+        'https://fastly.jsdelivr.net/npm/three@0.145.0',
+        'https://cdn.jsdelivr.net/npm/three@0.145.0'
+      ];
+
+      function loadScriptChain(urls, idx, onSuccess, onFail) {
+        if (idx >= urls.length) {
+          onFail();
+          return;
+        }
+        var script = document.createElement('script');
+        script.src = urls[idx];
+        script.async = false;
+        script.onload = function () { onSuccess(urls[idx]); };
+        script.onerror = function () {
+          script.remove();
+          loadScriptChain(urls, idx + 1, onSuccess, onFail);
+        };
+        document.head.appendChild(script);
+      }
+
+      function loadVendor(localName, cdnSubpath, onOk, onErr) {
+        var list = ['./vendor/three/' + localName];
+        for (var i = 0; i < FALLBACK_CDNS.length; i++) {
+          list.push(FALLBACK_CDNS[i] + cdnSubpath);
+        }
+        loadScriptChain(list, 0, onOk, onErr || onOk);
+      }
+
+      function loadLocalScript(src, cb) {
+        var s = document.createElement('script');
+        s.src = src;
+        s.async = false;
+        s.onload = cb;
+        s.onerror = function () {
+          setProgress(100, '加载本地脚本失败：' + src);
+        };
+        document.body.appendChild(s);
+      }
+
+      window.__FUYUN_DRACO_PATH__ = './vendor/three/draco/';
+
+      setProgress(12, '正在加载 3D 渲染引擎...');
+      loadVendor('three.min.js', '/build/three.min.js', function () {
+        setProgress(28, '正在加载轨道控制器...');
+        loadVendor('OrbitControls.js', '/examples/js/controls/OrbitControls.js', function () {
+          setProgress(42, '正在加载高清 3D 模型与实时水体模块...');
+          loadVendor('DRACOLoader.js', '/examples/js/loaders/DRACOLoader.js', function () {
+            loadVendor('GLTFLoader.js', '/examples/js/loaders/GLTFLoader.js', function () {
+              loadVendor('Water.js', '/examples/js/objects/Water.js', function () {
+                loadVendor('GLTFExporter.js', '/examples/js/exporters/GLTFExporter.js', function () {
+                  loadVendor('OBJExporter.js', '/examples/js/exporters/OBJExporter.js', bootCampusApp, bootCampusApp);
+                }, bootCampusApp);
+              }, bootCampusApp);
+            }, bootCampusApp);
+          }, bootCampusApp);
+        }, bootCampusApp);
+      }, function () {
+        setProgress(100, '⚠️ 3D 引擎加载失败，请刷新页面重试。');
+      });
+
+      function bootCampusApp() {
+        setProgress(58, '正在初始化河北滏运中学 3D 数字校园...');
+        loadLocalScript('js/app.js?v=17', function () {
+          if (window.initFuyunCampusApp) {
+            window.initFuyunCampusApp();
+          }
+        });
+      }
+    })();
+  </script>
+</body>
+</html>

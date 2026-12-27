@@ -1,0 +1,191 @@
+[
+  {
+    "id": "01_main_gate",
+    "title": "正南主校门广场",
+    "short": "主校门",
+    "category": "校园门户",
+    "desc": "站在观湖街主校门正前，脚下是黄色禁停网格，北望凯旋门式主校门“冀州滏运中学”与校内汉白玉单孔拱桥、中心三重门喷泉和 39 米红砖钟楼。",
+    "pos": [
+      0.0,
+      -130.0,
+      2.6
+    ],
+    "yaw_deg": 0.0,
+    "links": [
+      "02_arch_bridge",
+      "06_flower_wall",
+      "03_central_fountain"
+    ],
+    "file": "./panos/01_main_gate.jpg"
+  },
+  {
+    "id": "02_arch_bridge",
+    "title": "中心半月池 · 汉白玉拱桥",
+    "short": "汉白玉拱桥",
+    "category": "园林水景",
+    "desc": "置身正南校门北侧半月池汉白玉单孔拱桥之巅，低头是碧水拱影与池畔睡莲，两侧是知新楼与博学楼红砖合院。",
+    "pos": [
+      0.0,
+      -77.5,
+      4.35
+    ],
+    "yaw_deg": 0.0,
+    "links": [
+      "01_main_gate",
+      "03_central_fountain",
+      "06_flower_wall"
+    ],
+    "file": "./panos/02_arch_bridge.jpg"
+  },
+  {
+    "id": "03_central_fountain",
+    "title": "三重门标志喷泉雕塑",
+    "short": "三重门喷泉",
+    "category": "校园核心地标",
+    "desc": "立于暖赭石中心广场三重钢构门喷泉旁，360° 环视双排浓荫法桐大道、3D 金字“博学 勤奋 求真”与孔子像。",
+    "pos": [
+      12.5,
+      -27.5,
+      2.3
+    ],
+    "yaw_deg": 28.0,
+    "links": [
+      "02_arch_bridge",
+      "04_confucius_plaza",
+      "10_east_stadium"
+    ],
+    "file": "./panos/03_central_fountain.jpg"
+  },
+  {
+    "id": "04_confucius_plaza",
+    "title": "孔子像与红砖礼仪连廊",
+    "short": "孔子像广场",
+    "category": "中轴人文",
+    "desc": "站在汉白玉孔子雕像（万世师表）与三面升旗杆前，背后即是高耸的 39 米九窗红砖钟楼与礼仪拱廊。",
+    "pos": [
+      0.0,
+      52.0,
+      2.1
+    ],
+    "yaw_deg": 18.0,
+    "links": [
+      "03_central_fountain",
+      "05_clocktower_lake",
+      "07_sijian_cafeteria",
+      "08_siyuan_cafeteria"
+    ],
+    "file": "./panos/04_confucius_plaza.jpg"
+  },
+  {
+    "id": "05_clocktower_lake",
+    "title": "钟楼北侧 · 190 米生态人工湖",
+    "short": "钟楼人工湖",
+    "category": "校园山水地标",
+    "desc": "悬浮于开阔碧波的人工湖亲水视角，360° 环视 39m 红砖钟楼、博观楼、致远楼、湖畔小亭、棕木护栏、垂柳与 4K 真实蓝天白云倒影。",
+    "pos": [
+      34.0,
+      141.0,
+      3.6
+    ],
+    "yaw_deg": 152.0,
+    "links": [
+      "04_confucius_plaza",
+      "07_sijian_cafeteria",
+      "08_siyuan_cafeteria"
+    ],
+    "file": "./panos/05_clocktower_lake.jpg"
+  },
+  {
+    "id": "06_flower_wall",
+    "title": "南沿街 · 百米蔷薇花墙",
+    "short": "蔷薇花墙",
+    "category": "网红打卡景点",
+    "desc": "沿着主校门西侧观湖街人行道缓行，身侧是内外双面盛开垂落的百米重瓣蔷薇花瀑、实木石腿长凳、斑驳树影与落瓣。",
+    "pos": [
+      -118.0,
+      -117.5,
+      1.9
+    ],
+    "yaw_deg": 82.0,
+    "links": [
+      "01_main_gate",
+      "02_arch_bridge",
+      "09_sunshine_gym"
+    ],
+    "file": "./panos/06_flower_wall.jpg"
+  },
+  {
+    "id": "07_sijian_cafeteria",
+    "title": "思俭餐厅（西北区）",
+    "short": "思俭餐厅",
+    "category": "生活配套",
+    "desc": "9 根外凸风化红砖扶壁柱与清透 Low-E 转角玻璃幕墙映出西操场与 4K 白云，门前停放着白色校园电动小车与自行车排。",
+    "pos": [
+      -140.0,
+      58.0,
+      2.3
+    ],
+    "yaw_deg": 32.0,
+    "links": [
+      "04_confucius_plaza",
+      "05_clocktower_lake",
+      "09_sunshine_gym"
+    ],
+    "file": "./panos/07_sijian_cafeteria.jpg"
+  },
+  {
+    "id": "08_siyuan_cafeteria",
+    "title": "思源餐厅（东北区）",
+    "short": "思源餐厅",
+    "category": "生活配套",
+    "desc": "巨型干挂白石材门框与竖排 3D 金字“思源餐厅”，内部中庭覆盖天蓝色玻璃采光顶，东侧毗邻 6 栋高层学生公寓。",
+    "pos": [
+      140.0,
+      58.0,
+      2.3
+    ],
+    "yaw_deg": -32.0,
+    "links": [
+      "04_confucius_plaza",
+      "05_clocktower_lake",
+      "10_east_stadium"
+    ],
+    "file": "./panos/08_siyuan_cafeteria.jpg"
+  },
+  {
+    "id": "09_sunshine_gym",
+    "title": "阳光体育馆（西南区）",
+    "short": "阳光体育馆",
+    "category": "文体场馆",
+    "desc": "面向标志性蓝绿渐变 18 级大台阶与银色立体校牌，巨型悬挑屋顶下的整面蓝玻璃幕墙完整倒映出真实蓝天白云。",
+    "pos": [
+      -258.0,
+      -104.0,
+      2.3
+    ],
+    "yaw_deg": 0.0,
+    "links": [
+      "06_flower_wall",
+      "07_sijian_cafeteria"
+    ],
+    "file": "./panos/09_sunshine_gym.jpg"
+  },
+  {
+    "id": "10_east_stadium",
+    "title": "东操场中圈 · 三色看台",
+    "short": "东操场看台",
+    "category": "室外运动区",
+    "desc": "站在 400 米标准 8 道塑胶跑道内的双色割草足球场中圈，西望红/黄/绿三色阶梯看台、主席台大屏与三旗杆，东望 6 栋学生公寓。",
+    "pos": [
+      168.0,
+      -22.0,
+      2.1
+    ],
+    "yaw_deg": 90.0,
+    "links": [
+      "03_central_fountain",
+      "08_siyuan_cafeteria"
+    ],
+    "file": "./panos/10_east_stadium.jpg"
+  }
+]

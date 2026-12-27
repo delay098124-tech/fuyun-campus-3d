@@ -2,227 +2,554 @@
 <html lang="zh-CN">
 <head>
   <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>河北滏运中学 3D 数字校园建模 — 冀州滏运中学</title>
-  <link rel="stylesheet" href="styles.css" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0, user-scalable=no" />
+  <title>河北滏运中学 · Blender Cycles 360° 真光追 VR 全景漫游</title>
+  <style>
+    :root {
+      --glass: rgba(13, 20, 32, 0.72);
+      --border: rgba(255, 255, 255, 0.16);
+      --gold: #f0c265;
+      --accent: #c9523f;
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    html, body {
+      width: 100%; height: 100%; overflow: hidden;
+      background: #0a101b; color: #f4f7fb;
+      font-family: "PingFang SC", "Microsoft YaHei", system-ui, sans-serif;
+      user-select: none; -webkit-font-smoothing: antialiased;
+    }
+    #vr-stage {
+      position: fixed; inset: 0; width: 100vw; height: 100vh;
+      cursor: grab; touch-action: none;
+    }
+    #vr-stage:active { cursor: grabbing; }
+
+    /* 过渡淡入淡出遮罩 */
+    #transition-fade {
+      position: fixed; inset: 0; z-index: 30;
+      background: #0c1420; opacity: 0; pointer-events: none;
+      transition: opacity 0.34s ease;
+    }
+    #transition-fade.active { opacity: 0.92; }
+
+    /* 加载屏 */
+    #loader {
+      position: fixed; inset: 0; z-index: 100;
+      display: flex; align-items: center; justify-content: center; flex-direction: column; gap: 14px;
+      background: radial-gradient(circle at 50% 40%, #1d2d46 0%, #0b1220 75%);
+      transition: opacity 0.45s ease, visibility 0.45s ease;
+    }
+    #loader.hidden { opacity: 0; visibility: hidden; pointer-events: none; }
+    .loader-emblem {
+      width: 58px; height: 58px; border-radius: 16px;
+      background: linear-gradient(135deg, #c25240, #8a2c20);
+      border: 2px solid rgba(240, 194, 101, 0.7);
+      color: #fff3d6; font-size: 26px; font-weight: 800;
+      display: flex; align-items: center; justify-content: center;
+    }
+    #loader h1 { font-size: 19px; letter-spacing: 0.5px; }
+    #loader p { font-size: 13px; color: rgba(226, 232, 240, 0.72); }
+
+    /* 顶部栏 */
+    .hud-top {
+      position: fixed; top: 16px; left: 16px; right: 16px; z-index: 20;
+      display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;
+      pointer-events: none; flex-wrap: wrap;
+    }
+    .glass {
+      background: var(--glass);
+      border: 1px solid var(--border);
+      backdrop-filter: blur(14px);
+      -webkit-backdrop-filter: blur(14px);
+      box-shadow: 0 10px 30px rgba(0, 0, 0, 0.36);
+      pointer-events: auto;
+    }
+    .brand {
+      display: flex; align-items: center; gap: 12px;
+      padding: 10px 16px; border-radius: 14px;
+    }
+    .brand-icon {
+      width: 38px; height: 38px; border-radius: 10px;
+      background: linear-gradient(135deg, #c9523f, #8e2d20);
+      border: 1px solid rgba(240, 194, 101, 0.65);
+      display: flex; align-items: center; justify-content: center;
+      font-weight: 800; font-size: 13px; color: #fff6e2;
+    }
+    .brand-title { font-size: 15px; font-weight: 700; }
+    .brand-title span { color: var(--gold); font-size: 12px; font-weight: 600; margin-left: 4px; }
+    .brand-sub { font-size: 11px; color: rgba(226, 232, 240, 0.72); margin-top: 2px; }
+
+    .controls {
+      display: flex; align-items: center; gap: 6px;
+      padding: 6px 10px; border-radius: 14px; flex-wrap: wrap;
+    }
+    .btn {
+      border: 1px solid transparent; background: transparent; color: #f4f7fb;
+      padding: 7px 11px; border-radius: 9px; font-size: 12px; font-weight: 600;
+      cursor: pointer; text-decoration: none; white-space: nowrap;
+      transition: background 0.16s ease, border-color 0.16s ease;
+    }
+    .btn:hover { background: rgba(255, 255, 255, 0.12); border-color: rgba(255, 255, 255, 0.16); }
+    .btn.active { background: rgba(201, 82, 63, 0.35); border-color: rgba(240, 194, 101, 0.6); }
+
+    /* 当前场景介绍卡（左上角） */
+    .spot-card {
+      position: fixed; top: 82px; left: 16px; z-index: 18;
+      max-width: min(320px, calc(100vw - 32px));
+      padding: 13px 16px; border-radius: 14px;
+    }
+    .spot-tag {
+      display: inline-block; padding: 2px 9px; border-radius: 999px;
+      background: rgba(240, 194, 101, 0.18); border: 1px solid rgba(240, 194, 101, 0.45);
+      color: var(--gold); font-size: 11px; font-weight: 700; margin-bottom: 6px;
+    }
+    .spot-card h2 { font-size: 16px; margin-bottom: 5px; }
+    .spot-card p { font-size: 12px; line-height: 1.58; color: rgba(235, 240, 248, 0.84); }
+
+    /* 校园方位雷达小地图（右上角） */
+    .minimap-wrap {
+      position: fixed; top: 82px; right: 16px; z-index: 18;
+      width: 226px; padding: 10px; border-radius: 14px;
+    }
+    .minimap-title {
+      font-size: 11px; color: var(--gold); font-weight: 700;
+      display: flex; justify-content: space-between; margin-bottom: 6px;
+    }
+    #minimap {
+      width: 100%; height: 118px; border-radius: 9px; display: block;
+      background: #142233; border: 1px solid rgba(255, 255, 255, 0.12);
+      cursor: pointer;
+    }
+
+    /* 3D 空间穿梭热点标签层 */
+    #hotspots-layer {
+      position: fixed; inset: 0; z-index: 12; pointer-events: none; overflow: hidden;
+    }
+    .hotspot {
+      position: absolute; transform: translate(-50%, -50%);
+      pointer-events: auto; cursor: pointer;
+      display: flex; flex-direction: column; align-items: center; gap: 4px;
+      transition: transform 0.18s ease, opacity 0.2s ease;
+    }
+    .hotspot:hover { transform: translate(-50%, -54%) scale(1.08); }
+    .hotspot-dot {
+      width: 34px; height: 34px; border-radius: 50%;
+      background: rgba(20, 32, 48, 0.72);
+      border: 2px solid var(--gold);
+      box-shadow: 0 0 0 6px rgba(240, 194, 101, 0.22), 0 6px 18px rgba(0, 0, 0, 0.45);
+      display: flex; align-items: center; justify-content: center;
+      color: #fff; font-size: 15px; font-weight: 700;
+      animation: pulseRing 2.1s infinite;
+    }
+    @keyframes pulseRing {
+      0%, 100% { box-shadow: 0 0 0 4px rgba(240, 194, 101, 0.25), 0 6px 18px rgba(0, 0, 0, 0.45); }
+      50% { box-shadow: 0 0 0 11px rgba(240, 194, 101, 0.05), 0 6px 18px rgba(0, 0, 0, 0.45); }
+    }
+    .hotspot-label {
+      padding: 3px 10px; border-radius: 999px;
+      background: rgba(12, 18, 28, 0.84);
+      border: 1px solid rgba(255, 255, 255, 0.24);
+      font-size: 12px; font-weight: 700; white-space: nowrap;
+      backdrop-filter: blur(6px);
+    }
+
+    /* 底部缩略图导航条 */
+    .dock-wrap {
+      position: fixed; bottom: 14px; left: 50%; transform: translateX(-50%);
+      z-index: 20; max-width: calc(100vw - 24px);
+    }
+    .thumb-dock {
+      display: flex; gap: 8px; padding: 8px 10px; border-radius: 16px;
+      overflow-x: auto; scrollbar-width: none;
+    }
+    .thumb-dock::-webkit-scrollbar { display: none; }
+    .thumb-card {
+      position: relative; width: 112px; height: 64px; flex-shrink: 0;
+      border-radius: 10px; overflow: hidden; cursor: pointer;
+      border: 2px solid rgba(255, 255, 255, 0.16);
+      transition: transform 0.18s ease, border-color 0.18s ease;
+    }
+    .thumb-card:hover { transform: translateY(-2px); border-color: rgba(240, 194, 101, 0.72); }
+    .thumb-card.active {
+      border-color: var(--gold);
+      box-shadow: 0 0 14px rgba(240, 194, 101, 0.48);
+    }
+    .thumb-card img { width: 100%; height: 100%; object-fit: cover; display: block; }
+    .thumb-name {
+      position: absolute; inset: auto 0 0 0; padding: 3px 6px;
+      background: linear-gradient(transparent, rgba(0, 0, 0, 0.82));
+      font-size: 11px; font-weight: 700; text-align: center; white-space: nowrap;
+    }
+
+    @media (max-width: 720px) {
+      .minimap-wrap { display: none; }
+      .spot-card { top: auto; bottom: 96px; max-width: calc(100vw - 32px); }
+      .thumb-card { width: 92px; height: 54px; }
+    }
+  </style>
 </head>
 <body>
-  <!-- 3D WebGL 渲染容器 -->
-  <div id="canvas-container"></div>
+  <div id="vr-stage"></div>
+  <div id="hotspots-layer"></div>
+  <div id="transition-fade"></div>
 
-  <!-- 3D 浮动建筑标签层 -->
-  <div id="labels-layer"></div>
-
-  <!-- 加载遮罩 -->
-  <div id="loading-screen">
-    <div class="loading-card">
-      <div class="loading-emblem">滏</div>
-      <h1>河北滏运中学 · 3D 数字校园</h1>
-      <p id="loading-status">正在加载 Three.js 3D 渲染引擎...</p>
-      <div class="progress-track">
-        <div id="loading-bar" class="progress-fill"></div>
-      </div>
-      <p class="loading-sub">清华大学建筑设计院规划风格 · 衡水湖畔 500 亩生态红砖校园</p>
-    </div>
+  <div id="loader">
+    <div class="loader-emblem">滏</div>
+    <h1>河北滏运中学 · Blender Cycles 360° 真光追漫游</h1>
+    <p id="loader-text">正在加载首帧 3.2K Cycles 实景全景...</p>
   </div>
 
-  <!-- 顶部标题与工具栏 -->
   <header class="hud-top">
-    <div class="brand-panel glass">
-      <div class="brand-badge">3D</div>
-      <div class="brand-text">
-        <div class="brand-title">河北滏运中学 <span class="brand-sub">（冀州滏运中学）</span></div>
-        <div class="brand-meta">衡水湖畔 · 红砖学院风数字孪生校园建模</div>
+    <div class="brand glass">
+      <div class="brand-icon">VR</div>
+      <div>
+        <div class="brand-title">河北滏运中学 <span>Blender 5.3 Cycles 真光追</span></div>
+        <div class="brand-sub">360° 全景实景漫游 · 鼠标拖拽环视 · 滚轮缩放 · 点击地面圆点穿梭</div>
       </div>
     </div>
-
-    <div class="toolbar glass">
-      <!-- 时段光照切换 -->
-      <div class="btn-group" id="time-controls" title="切换校园光照时段">
-        <button class="tool-btn" data-time="morning">🌅 清晨</button>
-        <button class="tool-btn active" data-time="noon">☀️ 晴日</button>
-        <button class="tool-btn" data-time="sunset">🌇 黄昏</button>
-        <button class="tool-btn" data-time="night">🌙 夜景</button>
-      </div>
-      <div class="divider"></div>
-      <!-- 四季切换 -->
-      <div class="btn-group" id="season-controls" title="切换春夏秋冬四季校园景观">
-        <button class="tool-btn" data-season="spring">🌸 春</button>
-        <button class="tool-btn active" data-season="summer">🌿 夏</button>
-        <button class="tool-btn" data-season="autumn">🍂 秋</button>
-        <button class="tool-btn" data-season="winter">⛄ 冬</button>
-      </div>
-      <div class="divider"></div>
-      <!-- 动态天气切换 -->
-      <div class="btn-group" id="weather-controls" title="切换晴天 / 下雨 / 下雪动态天气">
-        <button class="tool-btn active" data-weather="clear">☀️ 晴</button>
-        <button class="tool-btn" data-weather="rain">🌧️ 下雨</button>
-        <button class="tool-btn" data-weather="snow">❄️ 下雪</button>
-      </div>
-      <div class="divider"></div>
-      <!-- 交互功能 -->
-      <button class="tool-btn accent" id="btn-walk-mode" title="切换小人自由走动模式（WASD行走 / Shift跑步 / 空格跳跃 / V切换第一/第三人称）">🚶 小人走动</button>
-      <button class="tool-btn active" id="btn-labels" title="显示/隐藏建筑标签">🏷️ 标签</button>
-      <button class="tool-btn" id="btn-autorotate" title="自动环绕校园">🔄 环绕</button>
-      <button class="tool-btn" id="btn-help" title="操作指南">⌨️ 漫游</button>
-      <a class="tool-btn" href="./gallery.html" title="查看 Blender Cycles 光追实景画廊" style="text-decoration:none;">📸 光追图库</a>
-      <div class="divider"></div>
-      <!-- 导出 3D 模型 -->
-      <button class="tool-btn" id="btn-export-glb" title="导出标准 GLB 3D模型（可导入 Blender / C4D / Unity / SketchUp）">📦 导出 GLB</button>
-      <button class="tool-btn" id="btn-export-obj" title="导出 OBJ 3D网格模型">📐 导出 OBJ</button>
+    <div class="controls glass">
+      <button class="btn" id="btn-autorotate">🔄 自动环视</button>
+      <button class="btn" id="btn-hotspots">📍 热点</button>
+      <button class="btn" id="btn-fullscreen">⛶ 全屏</button>
+      <a class="btn" href="./gallery.html">📸 高清静帧画廊</a>
+      <a class="btn" href="./3d/index.html">🚶 3D小人自由走动</a>
     </div>
   </header>
 
-  <!-- 右侧建筑详情面板（点击建筑时展开） -->
-  <aside id="info-panel" class="info-panel glass hidden">
-    <button id="btn-close-info" class="close-btn" title="关闭">✕</button>
-    <div class="info-tag" id="info-category">核心建筑</div>
-    <h2 id="info-title">冀州滏运中学</h2>
-    <p id="info-desc" class="info-desc"></p>
-    <div id="info-specs" class="info-specs"></div>
-    <div class="info-actions">
-      <button id="btn-focus-selected" class="action-btn primary">🎯 聚焦此建筑</button>
-    </div>
+  <aside class="spot-card glass" id="spot-card">
+    <div class="spot-tag" id="spot-cat">校园门户</div>
+    <h2 id="spot-title">正南主校门广场</h2>
+    <p id="spot-desc"></p>
   </aside>
 
-  <!-- 漫游快捷键提示浮层 -->
-  <div id="help-modal" class="help-modal glass hidden">
-    <div class="help-header">
-      <span>操作与漫游指南</span>
-      <button id="btn-close-help" class="close-btn">✕</button>
+  <aside class="minimap-wrap glass">
+    <div class="minimap-title">
+      <span>🧭 校园全景定位</span>
+      <span id="spot-index">1 / 10</span>
     </div>
-    <ul class="help-list">
-      <li><strong>鼠标左键拖拽</strong>：360° 自由旋转观察视角</li>
-      <li><strong>鼠标右键拖拽</strong>：平移画布（浏览校园各区域）</li>
-      <li><strong>鼠标滚轮</strong>：无级缩放（可拉近欣赏建筑立面细节）</li>
-      <li><strong>点击任意建筑</strong>：高亮显示并查看该建筑介绍</li>
-      <li><strong>🚶 小人走动模式</strong>：点击顶部“小人走动”进入校园地面漫步（<strong>W/A/S/D</strong> 行走 · <strong>Shift</strong> 跑步 · <strong>空格</strong> 跳跃 · <strong>V</strong> 切换第一/第三人称 · <strong>ESC</strong> 退出）</li>
-      <li><strong>W / A / S / D（航拍模式）</strong>：前后左右自由漫游飞行</li>
-      <li><strong>Q / E 或 空格 / Shift</strong>：升高或降低视角高度</li>
-      <li><strong>导出 GLB / OBJ</strong>：一键下载完整 3D 模型文件，可直接导入 Blender、SketchUp、Cinema 4D、Unity 等软件进行二次编辑或渲染</li>
-    </ul>
-  </div>
+    <canvas id="minimap" width="420" height="220"></canvas>
+  </aside>
 
-  <!-- 小人自由走动控制 HUD（仅在走动模式显示） -->
-  <div id="walk-hud" class="walk-hud glass hidden">
-    <span class="walk-badge" id="walk-view-badge">🚶 第三人称漫步</span>
-    <span class="walk-keys"><kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> 行走 · <kbd>Shift</kbd> 跑步 · <kbd>空格</kbd> 跳跃 · <kbd>V</kbd> 切换视角 · 可登看台/拱桥/大台阶</span>
-    <button class="walk-mini-btn" id="btn-walk-grandstand" title="瞬移到东操场看台台阶前，直接登看台">🏟️ 登看台</button>
-    <button class="walk-mini-btn" id="btn-walk-pov" title="切换第一/第三人称视角 (V)">👁️ 切换视角</button>
-    <button class="walk-mini-btn danger" id="btn-walk-exit" title="退出走动模式 (ESC)">✕ 退出</button>
-  </div>
-
-  <!-- 手机/触屏端方向键（仅触屏小屏且处于漫步模式时显示） -->
-  <div id="touch-walk-pad" class="touch-walk-pad hidden">
-    <button class="touch-key up" data-key="KeyW">▲</button>
-    <div class="touch-row">
-      <button class="touch-key" data-key="KeyA">◀</button>
-      <button class="touch-key" data-key="Space">跳</button>
-      <button class="touch-key" data-key="KeyD">▶</button>
-    </div>
-    <button class="touch-key down" data-key="KeyS">▼</button>
-  </div>
-
-  <!-- 底部景点机位切换栏（还原实景照片视角） -->
-  <nav class="hud-bottom">
-    <div class="camera-dock glass" id="camera-presets">
-      <button class="cam-btn active" data-preset="overview">🚁 航拍全景</button>
-      <button class="cam-btn" data-preset="gate">🏛️ 正南校门</button>
-      <button class="cam-btn" data-preset="bridge">🌉 拱桥与知新楼</button>
-      <button class="cam-btn" data-preset="landmark">⛲ 标志雕塑与钟楼</button>
-      <button class="cam-btn" data-preset="lake">🏞️ 钟楼人工湖</button>
-      <button class="cam-btn" data-preset="boguan">🏫 博观楼</button>
-      <button class="cam-btn" data-preset="cafeteria">🍽️ 餐厅</button>
-      <button class="cam-btn" data-preset="gym">🏟️ 阳光体育馆</button>
-      <button class="cam-btn" data-preset="flowers">🌹 校园花道</button>
-      <button class="cam-btn" data-preset="stadium">🏃 标准操场</button>
-    </div>
+  <nav class="dock-wrap">
+    <div class="thumb-dock glass" id="thumb-dock"></div>
   </nav>
 
-  <!-- 导出提示 Toast -->
-  <div id="toast" class="toast hidden"></div>
-
-  <!-- 全本地优先加载器（国内零外网 CDN 依赖，微信/手机秒开！） -->
+  <!-- 直接复用本地已内置的 Three.js，零外网 CDN 依赖！ -->
+  <script src="./vendor/three/three.min.js"></script>
   <script>
     (function () {
-      var statusEl = document.getElementById('loading-status');
-      var barEl = document.getElementById('loading-bar');
+      'use strict';
 
-      function setProgress(pct, text) {
-        if (barEl) barEl.style.width = pct + '%';
-        if (statusEl && text) statusEl.textContent = text;
+      var FALLBACK_DATA = [];
+      var stage = document.getElementById('vr-stage');
+      var hotspotsLayer = document.getElementById('hotspots-layer');
+      var fadeEl = document.getElementById('transition-fade');
+      var loader = document.getElementById('loader');
+      var loaderText = document.getElementById('loader-text');
+      var thumbDock = document.getElementById('thumb-dock');
+      var minimapCanvas = document.getElementById('minimap');
+      var mctx = minimapCanvas.getContext('2d');
+
+      var scene = new THREE.Scene();
+      var camera = new THREE.PerspectiveCamera(72, window.innerWidth / window.innerHeight, 0.5, 1100);
+      var renderer = new THREE.WebGLRenderer({ antialias: true, powerPreference: 'high-performance' });
+      renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, 2));
+      renderer.setSize(window.innerWidth, window.innerHeight);
+      renderer.outputEncoding = THREE.sRGBEncoding;
+      stage.appendChild(renderer.domElement);
+
+      // 360° 全景内翻球体（匹配 Blender Equirectangular North=+Y 对齐）
+      var sphereGeo = new THREE.SphereGeometry(500, 64, 40);
+      sphereGeo.scale(-1, 1, 1);
+      var sphereMat = new THREE.MeshBasicMaterial({ color: 0xffffff });
+      var sphereMesh = new THREE.Mesh(sphereGeo, sphereMat);
+      scene.add(sphereMesh);
+
+      var texLoader = new THREE.TextureLoader();
+      var texCache = {};
+      var spots = [];
+      var spotMap = {};
+      var currentSpot = null;
+      var activeHotspots = [];
+      var showHotspots = true;
+      var autoRotate = false;
+
+      // 视角控制（lon=0 对应正北，顺时针增加）
+      var lon = 0, lat = 0, targetLon = 0, targetLat = 0, fov = 72, targetFov = 72;
+      var isDragging = false, downX = 0, downY = 0, startLon = 0, startLat = 0;
+
+      // 将 Blender (x, y, z) 转成 Three.js 球面方向（Blender +Y北 -> -Z，+X东 -> +X，+Z上 -> +Y）
+      // 注：Blender EQUIRECTANGULAR 相机朝 +Y 时，贴图中心 u=0.5 朝向 +Y（即 Three.js sphere u=0.5 对应 -X）。
+      // 下面使用实测一致的方位偏移（northLonOffset），拖拽旋转天然顺滑且热点精确指向真实建筑方向！
+      var PANO_YAW_OFFSET = 90.0;
+
+      function blenderBearingDeg(fromPos, toPos) {
+        var dx = toPos[0] - fromPos[0];
+        var dy = toPos[1] - fromPos[1];
+        // Blender 北=+Y(0°), 东=+X(+90°)
+        return Math.atan2(dx, dy) * 180 / Math.PI;
       }
 
-      var FALLBACK_CDNS = [
-        'https://registry.npmmirror.com/three/0.145.0/files',
-        'https://fastly.jsdelivr.net/npm/three@0.145.0',
-        'https://cdn.jsdelivr.net/npm/three@0.145.0'
-      ];
-
-      function loadScriptChain(urls, idx, onSuccess, onFail) {
-        if (idx >= urls.length) {
-          onFail();
+      function loadSpotTexture(spot, onReady) {
+        if (texCache[spot.id]) {
+          onReady(texCache[spot.id]);
           return;
         }
-        var script = document.createElement('script');
-        script.src = urls[idx];
-        script.async = false;
-        script.onload = function () { onSuccess(urls[idx]); };
-        script.onerror = function () {
-          script.remove();
-          loadScriptChain(urls, idx + 1, onSuccess, onFail);
-        };
-        document.head.appendChild(script);
+        texLoader.load(
+          spot.file + '?v=1',
+          function (tex) {
+            tex.encoding = THREE.sRGBEncoding;
+            tex.minFilter = THREE.LinearFilter;
+            tex.magFilter = THREE.LinearFilter;
+            texCache[spot.id] = tex;
+            onReady(tex);
+          },
+          undefined,
+          function () {
+            loaderText.textContent = '⚠️ 加载全景图失败：' + spot.file + '（请通过本地 HTTP 服务打开）';
+          }
+        );
       }
 
-      function loadVendor(localName, cdnSubpath, onOk, onErr) {
-        var list = ['./vendor/three/' + localName];
-        for (var i = 0; i < FALLBACK_CDNS.length; i++) {
-          list.push(FALLBACK_CDNS[i] + cdnSubpath);
+      function buildHotspotsFor(spot) {
+        hotspotsLayer.innerHTML = '';
+        activeHotspots = [];
+        if (!spot.links) return;
+        spot.links.forEach(function (targetId) {
+          var target = spotMap[targetId];
+          if (!target) return;
+          var bearing = blenderBearingDeg(spot.pos, target.pos);
+          var dist = Math.hypot(target.pos[0] - spot.pos[0], target.pos[1] - spot.pos[1]);
+          var pitch = dist < 45 ? -13 : (dist < 110 ? -8 : -4.5);
+
+          var phi = THREE.MathUtils.degToRad(90 - pitch);
+          var theta = THREE.MathUtils.degToRad(bearing + PANO_YAW_OFFSET);
+          var worldDir = new THREE.Vector3(
+            420 * Math.sin(phi) * Math.cos(theta),
+            420 * Math.cos(phi),
+            420 * Math.sin(phi) * Math.sin(theta)
+          );
+
+          var el = document.createElement('div');
+          el.className = 'hotspot';
+          el.innerHTML = '<div class="hotspot-dot">➜</div><div class="hotspot-label">' + target.short + '</div>';
+          el.addEventListener('click', function (ev) {
+            ev.stopPropagation();
+            goToSpot(target.id);
+          });
+          hotspotsLayer.appendChild(el);
+          activeHotspots.push({ el: el, pos: worldDir });
+        });
+      }
+
+      function goToSpot(id, immediate) {
+        var spot = spotMap[id];
+        if (!spot) return;
+
+        function apply() {
+          loadSpotTexture(spot, function (tex) {
+            currentSpot = spot;
+            sphereMat.map = tex;
+            sphereMat.needsUpdate = true;
+            var initLon = (spot.yaw_deg || 0) + PANO_YAW_OFFSET;
+            if (immediate) {
+              lon = targetLon = initLon;
+              lat = targetLat = 0;
+            } else {
+              lon = targetLon = initLon;
+              lat = targetLat = 0;
+            }
+            fov = targetFov = 72;
+            document.getElementById('spot-cat').textContent = spot.category;
+            document.getElementById('spot-title').textContent = spot.title;
+            document.getElementById('spot-desc').textContent = spot.desc;
+            var idx = spots.indexOf(spot);
+            document.getElementById('spot-index').textContent = (idx + 1) + ' / ' + spots.length;
+
+            document.querySelectorAll('.thumb-card').forEach(function (c) {
+              c.classList.toggle('active', c.getAttribute('data-id') === spot.id);
+            });
+            buildHotspotsFor(spot);
+            loader.classList.add('hidden');
+            fadeEl.classList.remove('active');
+
+            // 后台静默预加载相邻热点全景图，切换零等待！
+            (spot.links || []).forEach(function (lid) {
+              if (spotMap[lid] && !texCache[lid]) loadSpotTexture(spotMap[lid], function () {});
+            });
+          });
         }
-        loadScriptChain(list, 0, onOk, onErr || onOk);
+
+        if (immediate) {
+          apply();
+        } else {
+          fadeEl.classList.add('active');
+          setTimeout(apply, 220);
+        }
       }
 
-      function loadLocalScript(src, cb) {
-        var s = document.createElement('script');
-        s.src = src;
-        s.async = false;
-        s.onload = cb;
-        s.onerror = function () {
-          setProgress(100, '加载本地脚本失败：' + src);
-        };
-        document.body.appendChild(s);
-      }
+      function drawMinimap() {
+        var w = minimapCanvas.width, h = minimapCanvas.height;
+        mctx.clearRect(0, 0, w, h);
+        // 校园底图轮廓
+        mctx.fillStyle = '#182b3f';
+        mctx.fillRect(0, 0, w, h);
+        // 操场、人工湖与教学区示意块
+        function mx(bx) { return ((bx + 320) / 620) * w; }
+        function my(by) { return ((180 - by) / 330) * h; }
 
-      window.__FUYUN_DRACO_PATH__ = './vendor/three/draco/';
+        mctx.fillStyle = '#24524e'; // 人工湖
+        mctx.beginPath(); mctx.ellipse(mx(0), my(125), 58, 15, 0, 0, Math.PI * 2); mctx.fill();
+        mctx.fillStyle = '#315437'; // 双操场草坪
+        mctx.strokeStyle = '#9c4c40'; mctx.lineWidth = 4;
+        mctx.fillRect(mx(-194), my(12), 34, 48); mctx.strokeRect(mx(-194), my(12), 34, 48);
+        mctx.fillRect(mx(142), my(12), 34, 48); mctx.strokeRect(mx(142), my(12), 34, 48);
+        mctx.fillStyle = '#754137'; // 教学区红砖块
+        mctx.fillRect(mx(-108), my(36), 54, 62);
+        mctx.fillRect(mx(54), my(36), 54, 62);
 
-      setProgress(12, '正在加载 3D 渲染引擎...');
-      loadVendor('three.min.js', '/build/three.min.js', function () {
-        setProgress(28, '正在加载轨道控制器...');
-        loadVendor('OrbitControls.js', '/examples/js/controls/OrbitControls.js', function () {
-          setProgress(42, '正在加载高清 3D 模型与实时水体模块...');
-          loadVendor('DRACOLoader.js', '/examples/js/loaders/DRACOLoader.js', function () {
-            loadVendor('GLTFLoader.js', '/examples/js/loaders/GLTFLoader.js', function () {
-              loadVendor('Water.js', '/examples/js/objects/Water.js', function () {
-                loadVendor('GLTFExporter.js', '/examples/js/exporters/GLTFExporter.js', function () {
-                  loadVendor('OBJExporter.js', '/examples/js/exporters/OBJExporter.js', bootCampusApp, bootCampusApp);
-                }, bootCampusApp);
-              }, bootCampusApp);
-            }, bootCampusApp);
-          }, bootCampusApp);
-        }, bootCampusApp);
-      }, function () {
-        setProgress(100, '⚠️ 3D 引擎加载失败，请刷新页面重试。');
-      });
+        // 视线扇形
+        if (currentSpot) {
+          var sx = mx(currentSpot.pos[0]), sy = my(currentSpot.pos[1]);
+          var facingRad = THREE.MathUtils.degToRad(lon - PANO_YAW_OFFSET - 90);
+          mctx.fillStyle = 'rgba(240, 194, 101, 0.30)';
+          mctx.beginPath();
+          mctx.moveTo(sx, sy);
+          mctx.arc(sx, sy, 34, facingRad - 0.52, facingRad + 0.52);
+          mctx.closePath();
+          mctx.fill();
+        }
 
-      function bootCampusApp() {
-        setProgress(58, '正在初始化河北滏运中学 3D 数字校园...');
-        loadLocalScript('js/app.js?v=12', function () {
-          if (window.initFuyunCampusApp) {
-            window.initFuyunCampusApp();
+        // 所有全景圆点
+        spots.forEach(function (s) {
+          var px = mx(s.pos[0]), py = my(s.pos[1]);
+          var isCur = currentSpot && s.id === currentSpot.id;
+          mctx.beginPath();
+          mctx.arc(px, py, isCur ? 7 : 4.5, 0, Math.PI * 2);
+          mctx.fillStyle = isCur ? '#f0c265' : '#d6e4f2';
+          mctx.fill();
+          if (isCur) {
+            mctx.strokeStyle = '#ffffff'; mctx.lineWidth = 2; mctx.stroke();
           }
         });
       }
+
+      minimapCanvas.addEventListener('click', function (ev) {
+        var r = minimapCanvas.getBoundingClientRect();
+        var cx = (ev.clientX - r.left) * (minimapCanvas.width / r.width);
+        var cy = (ev.clientY - r.top) * (minimapCanvas.height / r.height);
+        var best = null, bestD = 9999;
+        spots.forEach(function (s) {
+          var px = ((s.pos[0] + 320) / 620) * minimapCanvas.width;
+          var py = ((180 - s.pos[1]) / 330) * minimapCanvas.height;
+          var d = Math.hypot(px - cx, py - cy);
+          if (d < bestD) { bestD = d; best = s; }
+        });
+        if (best && bestD < 36) goToSpot(best.id);
+      });
+
+      // 鼠标 & 触屏拖拽环视
+      stage.addEventListener('pointerdown', function (ev) {
+        isDragging = true; downX = ev.clientX; downY = ev.clientY;
+        startLon = targetLon; startLat = targetLat;
+        stage.setPointerCapture(ev.pointerId);
+      });
+      stage.addEventListener('pointermove', function (ev) {
+        if (!isDragging) return;
+        var sens = 0.14 * (fov / 72);
+        targetLon = (downX - ev.clientX) * sens + startLon;
+        targetLat = Math.max(-72, Math.min(72, (ev.clientY - downY) * sens + startLat));
+      });
+      function endDrag() { isDragging = false; }
+      stage.addEventListener('pointerup', endDrag);
+      stage.addEventListener('pointercancel', endDrag);
+
+      stage.addEventListener('wheel', function (ev) {
+        ev.preventDefault();
+        targetFov = Math.max(36, Math.min(96, targetFov + ev.deltaY * 0.04));
+      }, { passive: false });
+
+      document.getElementById('btn-autorotate').addEventListener('click', function () {
+        autoRotate = !autoRotate;
+        this.classList.toggle('active', autoRotate);
+      });
+      document.getElementById('btn-hotspots').addEventListener('click', function () {
+        showHotspots = !showHotspots;
+        hotspotsLayer.style.display = showHotspots ? 'block' : 'none';
+        this.classList.toggle('active', showHotspots);
+      });
+      document.getElementById('btn-hotspots').classList.add('active');
+      document.getElementById('btn-fullscreen').addEventListener('click', function () {
+        if (!document.fullscreenElement) document.documentElement.requestFullscreen().catch(function () {});
+        else document.exitFullscreen().catch(function () {});
+      });
+
+      window.addEventListener('resize', function () {
+        camera.aspect = window.innerWidth / window.innerHeight;
+        camera.updateProjectionMatrix();
+        renderer.setSize(window.innerWidth, window.innerHeight);
+      });
+
+      var lookVec = new THREE.Vector3();
+      var proj = new THREE.Vector3();
+
+      function animate() {
+        requestAnimationFrame(animate);
+        if (autoRotate && !isDragging) targetLon += 0.09;
+        lon += (targetLon - lon) * 0.12;
+        lat += (targetLat - lat) * 0.12;
+        fov += (targetFov - fov) * 0.12;
+        if (Math.abs(camera.fov - fov) > 0.05) {
+          camera.fov = fov;
+          camera.updateProjectionMatrix();
+        }
+        var phi = THREE.MathUtils.degToRad(90 - lat);
+        var theta = THREE.MathUtils.degToRad(lon);
+        lookVec.set(Math.sin(phi) * Math.cos(theta), Math.cos(phi), Math.sin(phi) * Math.sin(theta));
+        camera.lookAt(lookVec);
+        renderer.render(scene, camera);
+
+        // 投影更新 3D 穿梭热点
+        if (showHotspots && activeHotspots.length > 0) {
+          var w = window.innerWidth, h = window.innerHeight;
+          for (var i = 0; i < activeHotspots.length; i++) {
+            var hs = activeHotspots[i];
+            proj.copy(hs.pos).project(camera);
+            var visible = proj.z < 1.0 && proj.x > -1.05 && proj.x < 1.05 && proj.y > -1.05 && proj.y < 1.05;
+            if (visible) {
+              hs.el.style.opacity = '1';
+              hs.el.style.pointerEvents = 'auto';
+              hs.el.style.left = ((proj.x * 0.5 + 0.5) * w) + 'px';
+              hs.el.style.top = ((-proj.y * 0.5 + 0.5) * h) + 'px';
+            } else {
+              hs.el.style.opacity = '0';
+              hs.el.style.pointerEvents = 'none';
+            }
+          }
+        }
+        drawMinimap();
+      }
+
+      fetch('./tour_data.json?v=1')
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+          spots = data || FALLBACK_DATA;
+          spots.forEach(function (s) {
+            spotMap[s.id] = s;
+            var card = document.createElement('div');
+            card.className = 'thumb-card';
+            card.setAttribute('data-id', s.id);
+            card.innerHTML = '<img src="' + s.file + '?v=1" alt="' + s.short + '" loading="lazy" /><div class="thumb-name">' + s.short + '</div>';
+            card.addEventListener('click', function () { goToSpot(s.id); });
+            thumbDock.appendChild(card);
+          });
+          if (spots.length > 0) goToSpot(spots[0].id, true);
+        })
+        .catch(function () {
+          loaderText.textContent = '⚠️ 未找到全景数据，请等待 Blender 渲染完成并通过本地服务打开。';
+        });
+
+      animate();
     })();
   </script>
 </body>

@@ -759,7 +759,7 @@
         console.error('Blender GLB load failed:', err);
         if (loadingStatus) loadingStatus.textContent = '⚠️ 3D 模型加载失败，请通过在线网址或本地服务打开后刷新重试。';
       }
-      var glbPartCount = 17;
+      var glbPartCount = 19;
       var glbBase = 'models/fuyun_campus_blender.glb.part';
       var glbDone = 0;
       var glbBuffers = new Array(glbPartCount);
@@ -775,18 +775,17 @@
             var merged = new Uint8Array(totalLen);
             var offset = 0;
             for (var mIdx = 0; mIdx < glbPartCount; mIdx++) {
-              var partArr = new Uint8Array(glbBuffers[mIdx]);
-              merged.set(partArr, offset);
-              offset += partArr.byteLength;
+              merged.set(new Uint8Array(glbBuffers[mIdx]), offset);
+              offset += glbBuffers[mIdx].byteLength;
             }
             glbBuffers = null;
-            if (loadingStatus) loadingStatus.textContent = '正在解析 3D 校园几何与材质...';
+            if (loadingStatus) loadingStatus.textContent = '正在解析 V12 3D 校园几何与材质...';
             gltfLoader.parse(merged.buffer, 'models/', onCampusGltfLoaded, onCampusGltfError);
           }
           return;
         }
         var idx = glbNext++;
-        fetch(glbBase + pad2(idx) + '?v=17')
+        fetch(glbBase + pad2(idx) + '?v=18')
           .then(function (resp) {
             if (!resp.ok) throw new Error('HTTP ' + resp.status + ' on part ' + idx);
             return resp.arrayBuffer();
@@ -798,7 +797,7 @@
               loadingBar.style.width = Math.min(96, 60 + Math.round((glbDone / glbPartCount) * 36)) + '%';
             }
             if (loadingStatus) {
-              loadingStatus.textContent = '正在加载最终版 Blender 5.3 高写实 3D 校园模型 (' + glbDone + '/' + glbPartCount + ')...';
+              loadingStatus.textContent = '正在加载 V12 高写实 3D 校园模型 (' + glbDone + '/' + glbPartCount + ')...';
             }
             loadNextGlbPart();
           })

@@ -779,13 +779,13 @@
               offset += glbBuffers[mIdx].byteLength;
             }
             glbBuffers = null;
-            if (loadingStatus) loadingStatus.textContent = '正在解析 V14 3D 校园几何与材质...';
+            if (loadingStatus) loadingStatus.textContent = '正在解析 V15 3D 校园几何与材质...';
             gltfLoader.parse(merged.buffer, 'models/', onCampusGltfLoaded, onCampusGltfError);
           }
           return;
         }
         var idx = glbNext++;
-        fetch(glbBase + pad2(idx) + '?v=20')
+        fetch(glbBase + pad2(idx) + '?v=21')
           .then(function (resp) {
             if (!resp.ok) throw new Error('HTTP ' + resp.status + ' on part ' + idx);
             return resp.arrayBuffer();
@@ -797,7 +797,7 @@
               loadingBar.style.width = Math.min(96, 60 + Math.round((glbDone / glbPartCount) * 36)) + '%';
             }
             if (loadingStatus) {
-              loadingStatus.textContent = '正在加载 V14 高写实 3D 校园模型 (' + glbDone + '/' + glbPartCount + ')...';
+              loadingStatus.textContent = '正在加载 V15 高写实 3D 校园模型 (' + glbDone + '/' + glbPartCount + ')...';
             }
             loadNextGlbPart();
           })
